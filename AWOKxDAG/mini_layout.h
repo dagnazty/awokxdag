@@ -6,7 +6,7 @@
 // Native 128px layout. Legacy coordinates identify existing actions only;
 // no portrait framebuffer or pixel scaling is used.
 struct MiniLayout {
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   static constexpr int width = 240, height = 135;
   static constexpr int columns = 37, visible = 10, pitch = 10, bodyTop = 15;
 #else

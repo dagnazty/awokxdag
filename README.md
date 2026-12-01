@@ -3,7 +3,7 @@
 **Dual-band Wi-Fi / BLE penetration-testing toolkit for the ESP32-C5**, with
 profiles for AWOK Dual C5 and NM-CYD-C5 touchscreen hardware.
 
-- **Version:** 1.7.8
+- **Version:** 1.7.9
 - **Author:** dag nazty
 - **Targets:** ESP32-C5, classic ESP32, and ESP32-S3 boards listed below
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -17,6 +17,12 @@ use. It uses the full 240 × 135 screen and physical keyboard, and is included
 in the release firmware assets. See the
 [Cardputer v1.1 port notes](docs/cardputer-v1.1-port.md) for validation status.
 
+An experimental **M5Stack Cardputer ADV** profile has its own 8 MB ESP32-S3
+image. Its TCA8418 keyboard needs a different hardware profile from v1.1;
+both use the full 240 × 135 display. See the
+[Cardputer ADV port notes](docs/cardputer-adv-port.md) for build instructions
+and validation status.
+
 An experimental **LILYGO T-Dongle-C5** profile adds the BLE phone bridge for
 the Cardputer. Its screen shows the AxD logo plus BLE and SD status. The 16 MB
 flash and PSRAM are configured in the release build;
@@ -25,6 +31,9 @@ see the [T-Dongle-C5 bridge notes](docs/t-dongle-c5-bridge.md).
 An experimental **NM-CYD-C5** profile uses its 2.8-inch ST7789 display,
 XPT2046 touchscreen, 16 MB flash, 8 MB PSRAM, onboard microSD slot, and optional
 LP-UART GPS header. See the [NM-CYD-C5 port notes](docs/nm-cyd-c5.md).
+
+The **Pancake C5** touchscreen profile is available as `pancake-c5` in the
+[USB flash helper](#flash-from-the-terminal-no-ide).
 
 Experimental classic ESP32 builds now cover the resistive **ESP32-2432S028R
 CYD**, **HaleHound E32R28T**, **E32R35T**, and **NM-RF-Hat** board variants.
@@ -42,6 +51,26 @@ targets and physical validation status.
 > you use this.**
 
 ---
+
+## What's new in 1.7.9
+
+- **Stop and restart Wardrive in place.** Solo and Split keep their last-run
+  dashboards after Stop. Start begins a new session and opens a new CSV when
+  SD is available; Home exits the screen.
+- **Wi-Fi + BLE on more boards.** Classic ESP32 and Cardputer ESP32-S3 profiles
+  now attempt alternating scan windows in combined views, with a Wi-Fi-only
+  fallback when memory or radio initialization prevents coexistence. Two Solo
+  runs on a Cardputer ADV received BLE advertisements; see the
+  [hardware observations](docs/cardputer-adv-port.md#solo-wardrive-observations-2026-12-01).
+- **More reliable wardrive records.** New rows require a recent accurate GPS fix
+  and sane UTC time, Wi-Fi and BLE addresses are tracked separately, and Fleet
+  protocol v3 keeps delayed rows and acknowledgements tied to the right run.
+- **AP Doppelgänger.** A single ESP32-C5 can passively compare beacon clocks for
+  a selected AP and save possible concurrent-transmitter evidence to SD.
+- **Board-specific build safety.** Cardputer ADV has its own image; Pancake C5
+  has USB flashing; one board registry drives build, flash, and release. PRs
+  compile every profile, and packaged images carry a commit and source hash so
+  the flash helper rejects stale builds.
 
 ## Features
 
@@ -126,6 +155,21 @@ targets and physical validation status.
   across 2.4 GHz and 5 GHz bands. Features on-device touch/mini inspection, SD CSV
   logging to `/awokxdag/wifi6_intel.csv`, live `$AXINTEL` telemetry, and an interactive
   Web Bluetooth BSS color collision matrix.
+- **AP Doppelgänger (ESP32-C5)** — select an AP in Wi-Fi Scan, then open
+  **Recon → Wi-Fi → AP Doppelgänger** on the board, or use the selected-target
+  action on the phone control page.
+  One C5 listens on that AP's channel for conflicting beacon clock timelines
+  under the same BSSID. Alerts print as `$DOPPEL` records on USB serial and are
+  saved to `/awokxdag/ap_doppelganger.csv` when SD is available. A headless C5
+  selected as **Bridge Chip (Target)** also shows live alerts in the phone Terminal.
+  The screen chip shows results on-device and over USB serial but cannot relay
+  live alerts while listening on the selected AP's channel. A conflict suggests a
+  possible concurrent transmitter, not proof of a rogue AP. A single clock
+  reset or AP reboot does not trigger an alert; missed beacons and short runs
+  can leave the result inconclusive, and a clone that copies the AP's clock
+  can evade this check. For a single headless C5 with SD, connect its USB port
+  to a computer and use the control page's **Web Serial** and **SD Files** tab
+  to download the CSV; BLE file transfers currently target the screen chip.
 - **Saved** — up to 10 access points kept in NVS across reboots.
 
 ### Network Tools (connected LAN)
@@ -255,26 +299,39 @@ page; an already stopped detector shows **Back**. **Groups** returns to the pick
 - **GPS status** — fix, satellites, coordinates, speed, HDOP, plus a baud cycler
   and NMEA link diagnostics. GPS coordinates automatically select the local
   timezone offline; the current date selects daylight saving or standard time.
-  GPS/Wardrive screens show local time and the offset/DST state. Logs, WiGLE
-  CSV FirstSeen values, and SD file timestamps use local time too. The last zone
+  GPS/Wardrive screens show local time and the offset/DST state. Other logs and
+  SD file timestamps use local time; WiGLE CSV FirstSeen values use UTC. The last zone
   is remembered through fix loss and reboots, and refreshed from a valid fix
   every 30 seconds. Before the clock and any zone are known, logs use explicit
   `uptime+` markers. The bundled map is approximate near timezone borders;
   [data sources and update instructions](third_party/timezones/README.md) describe
   its limits. Existing files are not rewritten.
 - **Wardrive** — logs discovered Wi-Fi BSSIDs and BLE devices to a WiGLE-compatible
-  CSV while moving. An exact cache of recently added addresses confirms
-  Bloom-filter matches, so collisions cannot silently discard a new device. After that bounded
+  CSV while moving. A row requires a fix less than five seconds old, HDOP at most
+  5 (about 25 m estimated accuracy), and a sane UTC clock. The Wi-Fi and BLE
+  dashboard counts are accepted rows, so they stay at zero while GPS quality or
+  UTC time is unavailable even if the radios see nearby devices. An exact cache of
+  recently accepted Wi-Fi or BLE addresses confirms Bloom-filter matches, so a
+  matching address on both radios is kept and collisions cannot silently discard
+  a new device. After that bounded
   cache fills, an old address may be logged again if it is seen much later.
   The board shows Wi-Fi scan restarts and BLE queue drops during capture, so
-  a crowded route can reveal when observations are being missed.
+  a crowded route can reveal when observations are being missed. On Stop, USB
+  serial also reports raw BLE advertisement callbacks separately from
+  GPS-qualified CSV rows, so reception can be checked without a GPS fix.
   A GPS-fix indicator sits in the header on every screen, and
   scan/deauth/client/portal/handshake logs are geotagged with the current fix.
   Touch, Mini, and website dashboards show device Wi-Fi/BLE counts, elapsed
   time, estimated distance, recent discovery rate, GPS quality/fix coverage, local
   time, and SD row/byte/flush status. The website marks stale telemetry and keeps
   device session totals separate from its best-effort live CSV rows. Fleet
-  workers identify the coordinator as the owner of the merged CSV.
+  workers identify the coordinator as the owner of the merged CSV. The coordinator
+  acknowledges only consecutive worker rows after flushing them to SD; a full
+  worker queue reports skipped attempts without discarding earlier rows. Each
+  fleet Go/Stop has a distinct drive generation, so a late packet or a worker
+  reboot cannot acknowledge rows from the wrong run. Worker rows carry their UTC
+  observation time, which stays accurate through radio retries. Fleet peers need the updated
+  fleet protocol (v3); ordinary two-unit Link and bridge traffic remains v2.
   Planned coverage, GPS-gap, website counter, and long-session improvements are
   tracked in [Wardriving improvements](docs/wardrive-improvement-plan.md).
 
@@ -291,8 +348,9 @@ page; an already stopped detector shows **Back**. **Groups** returns to the pick
   own, the partner's, and the combined AP count, the partner's link RSSI, and a
   partner-lost alert. Each board logs its own session WiGLE CSV and uses its
   own GPS. The unpaired option covers every channel with Wi-Fi only. Reached
-  from GPS → Drive modes → Split; Solo mode remains the Wi-Fi + BLE entry.
-- **Fleet Wardrive** — links up to six C5, classic ESP32 Touch/Mini, Cardputer v1.1,
+  from GPS → Drive modes → Split; Solo mode attempts Wi-Fi + BLE when memory
+  permits.
+- **Fleet Wardrive** — links up to six C5, classic ESP32 Touch/Mini, Cardputer v1.1 or ADV,
   or T-Dongle-C5 bridge boards in an explicit
   coordinator/worker topology. Press **Start** on one chip to make it the stable
   coordinator, then **Join** on each worker. The coordinator assigns Wi-Fi/BLE
@@ -373,7 +431,7 @@ Home  page 1: Recon | Attacks | Monitor | GPS            (footer: version | Next
       (Card menu with descriptions; Files/Settings open straight from Home)
 
 Recon:        Wi-Fi | Bluetooth | RF & Packets | Field Tools | Network Tools
-  Wi-Fi:      Wi-Fi Scan | Saved | WPS Scan | Hidden SSID | Security Audit | Wi-Fi 6 Intel
+  Wi-Fi:      Wi-Fi Scan | Saved | WPS Scan | Hidden SSID | Security Audit | Wi-Fi 6 Intel | AP Doppelgänger
   Bluetooth:  BLE Scan | BLE Trackers | BLE Intel
   RF & Packets: Channel Map | Spectrogram | Packet Mon
   Field Tools: Clients | Cameras | Harvester | Probe Intel | Fleet Hunter | Topology Map
@@ -399,9 +457,10 @@ Monitor:      Wi-Fi | Bluetooth | Advanced
 
 GPS:          overview -> Diagnostics / Drive modes
   Diagnostics: Baud / Raw NMEA / receiver and wiring status
-  Drive modes: Solo (Wi-Fi + BLE) | Split (two boards) | Fleet (multiple boards)
-  Split:      Pair boards / Wi-Fi-only unpaired; paired -> Start / Unpair
-  Fleet:      Start as coordinator / Join as worker
+  Drive modes: Solo (Wi-Fi + BLE when available) | Split (two boards) | Fleet
+  Solo:       Stop keeps the last counts on this screen; Start opens a new run
+  Split:      Pair boards / Wi-Fi-only unpaired; stopped -> Start / Setup / Home
+  Fleet:      Start as coordinator / Join as worker; Go / Stop stays in roster
 Status:       health -> Home / Settings / Files
 Files:        newest captures -> details; All / Wardrive / PCAP / Logs filters
               Filter & refresh -> Refresh SD list; details -> Delete confirmation
@@ -420,6 +479,11 @@ Settings:     Display | GPS & Time | Behavior | Diagnostics
 monitor · `m` deauth watch · `g` GPS screen · `n` Link mode · `u` cycle GPS baud
 · `r` toggle raw NMEA echo · `s` saved · `t` settings · `d` retry SD · `h` home
 (also stops any running tool).
+
+Send `i` for a USB health report. It shows the board,
+firmware version and build ID, uptime, last reset reason, memory, SD mount state, and GPS
+reception. It works without an SD card and does not include network addresses
+or GPS coordinates.
 
 ## SD-card output (`/awokxdag/`)
 
@@ -445,7 +509,7 @@ works without a card, and readable snapshots mirror to:
 | `pmkid.txt` | captured PMKID (hashcat-ready) |
 | `portal_creds.csv` | evil portal / evil twin |
 | `pktmon.pcap` | packet monitor |
-| `wardrive-NNNN.csv` | One new WiGLE 1.6 wardrive file per Start (Wi-Fi + BLE) |
+| `wardrive-NNNN.csv` | One new WiGLE 1.6 wardrive file per Start (BLE when available) |
 | `security_audit.csv` | Security Audit posture report |
 | `ble_trackers.csv` | BLE Trackers scan |
 | `harvest.pcap` | Harvester capture (link type 105) |
@@ -455,6 +519,7 @@ works without a card, and readable snapshots mirror to:
 | `beacon_flood_log.csv` | Beacon Watch flood windows |
 | `auth_flood_log.csv` | Auth Flood alerts |
 | `advanced_watch.csv` | Combined beacon, downgrade, disconnect, CSA, EAPOL, association, RF and BLE-churn alerts |
+| `ap_doppelganger.csv` | Selected-AP beacon clock evidence and possible concurrent-transmitter alerts (ESP32-C5) |
 
 The camera and BLE-spam watches are live-view only.
 
@@ -505,19 +570,25 @@ python3 scripts/build_firmware.py dual-c5-touch
 
 ### Flash from the terminal (no IDE)
 
-`scripts/flash_firmware.py` writes a packaged image to the board over the
-CP2102 USB port with esptool — no Arduino IDE needed. It builds the image
-first if it is missing.
+From a Git checkout, `scripts/flash_firmware.py` writes a packaged image to the
+board over USB with esptool. It checks that the image matches the checked-out
+commit and firmware source, verifies the image checksum, and rebuilds if the
+image is missing, stale, or corrupt. `--build` always rebuilds before flashing.
+`scripts/firmware_boards.py` is the shared board list for build, flash, and
+release; pull requests compile every listed firmware profile.
 
 ```bash
 python3 scripts/flash_firmware.py dual-c5-touch            # autodetect the port
 python3 scripts/flash_firmware.py dual-c5-touch --port /dev/ttyUSB0
 python3 scripts/flash_firmware.py dual-c5-touch --build    # (re)build, then flash
+python3 scripts/flash_firmware.py pancake-c5 --port /dev/ttyACM0
 ```
 
 The port is autodetected when only one is present; pass `--port` if several
-serial devices are attached. The flash helper also supports Cardputer v1.1
-and the LILYGO T-Dongle-C5 bridge profiles.
+serial devices are attached. For Pancake C5, use the ESP32-C5-DevKitC-1's
+USB port. If it does not enter download mode automatically, hold BOOT and
+tap RESET before retrying. The flash helper also supports Cardputer v1.1, ADV, and
+the LILYGO T-Dongle-C5 bridge profiles.
 
 ### Phone control over BLE (both chips)
 
@@ -546,11 +617,18 @@ The bridge advertises as **`AxD-Bridge`** over BLE. Open the control page —
 - **Screen chip** — the command is relayed over ESP-NOW to the white chip, which
   runs it.
 
-Either way the network list, per-AP actions (Deauth / Grab / Track / Evil Twin /
-Probe Lure) and live counts stream back to the phone, tagged with the chip that
-produced them. The bridge sweeps every channel when relaying so a command reaches
-the screen chip even while it is hopping. The two chips talk over ESP-NOW; the shared wire format is
+The network list and supported live counts are tagged with the chip that
+produced them. Selected-AP actions include Deauth / Grab / Track /
+AP Doppelgänger / Evil Twin / Probe Lure. The bridge sweeps every channel
+when relaying so a command reaches the screen chip even while it is hopping.
+The two chips talk over ESP-NOW; the shared wire format is
 `AWOKxDAG/link_protocol.h`.
+For a single headless C5, select **Bridge Chip (Target)** before scanning and
+starting AP Doppelgänger; it runs on that same board and sends `$DOPPEL` alerts
+to the phone Terminal. With **Screen Chip (Target)**, view alerts on its display,
+USB serial, or SD card; the focused channel lock prevents live phone relay.
+For a single headless board with SD, connect USB to a computer and use
+**Web Serial → SD Files** to download `/awokxdag/ap_doppelganger.csv`.
 
 ### Dual C5 Mini
 
@@ -607,16 +685,38 @@ component images and `SHA256SUMS`.
 
 ```bash
 python3 scripts/build_firmware.py cardputer-v11
+python3 scripts/flash_firmware.py cardputer-v11 --port PORT  # local verified build
 esptool --chip esp32s3 --port PORT write-flash 0x0 awokxdag-cardputer-v11-merged.bin
 ```
 
-The flash command uses the downloaded release image. A local build writes its
+The `esptool` command uses the downloaded release image. A local build writes its
 merged image under `build/cardputer-v11-<version>/`. In menus, **;** moves up, **,** left,
 **.** down, **/** right, **Enter** selects, and the top-left **~** key goes back
 without Fn. In text fields, punctuation types normally; hold **Fn** with the
 navigation keys to move among actions, and use **Fn+~** or **Tab** to cancel.
 The Cardputer has no PSRAM and supports 2.4 GHz only. See the
 [port notes](docs/cardputer-v1.1-port.md) for hardware observations and recovery.
+
+### M5Stack Cardputer ADV (experimental)
+
+Cardputer ADV has a separate `cardputer-adv` profile for its TCA8418 keyboard.
+The build and release workflow uses the same M5Cardputer 1.1.1,
+M5Unified 0.2.20, and M5GFX 0.2.27 library bundle as v1.1. It targets the
+ADV's 8 MB ESP32-S3, 240 × 135 screen, onboard microSD, and 2.4 GHz radio.
+Do not flash a `cardputer-v11` image to the ADV.
+
+```bash
+python3 scripts/build_firmware.py cardputer-adv
+python3 scripts/flash_firmware.py cardputer-adv --port PORT
+```
+
+The flash helper checks the image's commit, source hash, and checksum before
+writing it. On a physical ADV, boot, SD, standalone Wi-Fi/BLE scans, and two
+Solo Wardrive runs with Wi-Fi/BLE handoffs passed; the runs received 835 and
+382 raw BLE advertisement callbacks. No geotagged CSV rows were expected
+without a GPS fix. Screen/key behavior, optional Grove GPS, and the phone
+bridge still need validation. See the [ADV port notes](docs/cardputer-adv-port.md)
+for pin mapping, controls, recovery, and measured results.
 
 ### Cardputer + LILYGO T-Dongle-C5 phone bridge (experimental)
 
@@ -737,8 +837,14 @@ Pin sources and validation status: [original Touch](docs/dual-esp32-touch.md),
 
 The capacities below describe the C5 profiles. Original ESP32 Touch profiles
 retain 32 results per table and 128 Wardrive deduplication addresses; combined
-views use Wi-Fi only. See [original Touch](docs/dual-esp32-touch.md) and
+views now attempt Wi-Fi + BLE scan windows, falling back to Wi-Fi only if BLE
+initialization, scanner allocation, or the internal-memory check fails. See
+[original Touch](docs/dual-esp32-touch.md) and
 [original Mini](docs/dual-esp32-mini.md).
+The previous Wi-Fi-only rule was a firmware memory precaution, not a radio
+limitation: Espressif documents Wi-Fi station scanning with BLE scanning for
+both [ESP32](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/coexist.html)
+and [ESP32-S3](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/coexist.html).
 
 Wi-Fi and BLE scans retain up to **64 results** each (dual-band C5). BLE results use ten rows
 per page, with Prev/Next controls and detail inspection on every page.
@@ -820,6 +926,11 @@ without it. Thanks to:
   model informed AxD's explicit Start/Join roles, coordinator pinning, worker
   discovery/heartbeats, and reconnect behavior. AxD uses its own packet format,
   roster, channel-dealing, aggregation, display, and web integration.
+- **[Quartermaster](https://github.com/valleytechsolutions/Quartermaster)** by
+  **Valley Tech Solutions** — its GPS quality, UTC WiGLE log, and resilient row
+  handling ideas informed AxD's wardrive reliability changes. AxD's implementation
+  is independent; Quartermaster's current code is GPL-3.0. See the
+  [third-party references](THIRD_PARTY_NOTICES.md) for details.
 - The libraries this firmware builds on: **Adafruit GFX**, **Adafruit ILI9341**,
   **Adafruit ST7735 and ST7789**, **Adafruit BusIO**, **NimBLE-Arduino**,
   **XPT2046_Touchscreen**, and **TinyGPSPlus** — each under its own license.

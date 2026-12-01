@@ -401,7 +401,7 @@ void drawNetworkEditor() {
   }
 #endif
 }
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
 bool cardputerNetworkJobActive() { return netJob != NetJob::None; }
 
 void cancelNetworkEditor() {

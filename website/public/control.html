@@ -538,10 +538,12 @@
           <button data-op="52" class="stop">💥 Deauth</button>
           <button data-op="53" class="stop">🎣 Grab Handshake</button>
           <button data-op="54">📡 Track RSSI</button>
+          <button data-op="71" class="primary">🕵️ AP Doppelgänger</button>
           <button data-op="55" class="primary">🎯 Fleet Hunter</button>
           <button data-op="22" class="stop">👥 Evil Twin</button>
           <button data-op="23" class="stop">🪤 Probe Lure</button>
         </div>
+        <div class="k" style="margin-top:8px;">AP Doppelgänger listens on the selected AP's channel. For one headless C5, choose Bridge Chip (Target) before scanning; live alerts appear in Terminal. Screen Chip alerts stay on its display, USB serial, or SD card when available. To download a lone bridge chip's SD CSV, connect it over USB and use Web Serial in the SD Files tab.</div>
 
         <!-- Fleet Hunter Radar Scope -->
         <div id="hunt-card" style="display:none; margin-top:14px; border-top:1px solid var(--line); padding-top:12px;">
@@ -1240,7 +1242,7 @@ const CMD     = "a0d10000-1234-4a3c-8b21-000000000002"; // write
 const STATUS  = "a0d10000-1234-4a3c-8b21-000000000003"; // notify/read
 const RESULTS = "a0d10000-1234-4a3c-8b21-000000000004"; // notify (Wi-Fi list / WiGLE row)
 const OP_SELECT_WIFI = 51;
-const TARGET_OPS = [52,53,54,55,22,23];  // need a selected network
+const TARGET_OPS = [52,53,54,55,71,22,23];  // need a selected network
 const TGT_BRIDGE = 0, TGT_SCREEN = 1;
 let target = TGT_SCREEN;  // which chip runs the command
 const GPSSD_OPS = [42, 64, 65, 66, 67, 68];  // Files -- screen-chip only (no SD on bridge)
@@ -1257,8 +1259,11 @@ const TOOL_NAMES = {
   40: "Locator", 41: "Status", 42: "Files", 43: "Fleet Wardrive", 50: "List Wi-Fi",
   51: "Select Wi-Fi", 52: "Deauth", 53: "Grab Handshake", 54: "Track RSSI", 55: "Fleet Hunter",
   56: "Topology Map", 57: "BLE Intel", 58: "Spectrogram", 59: "Wi-Fi 6 Intel", 60: "Fleet Start", 61: "Fleet Join", 62: "Fleet Leave", 63: "Deauth Forensics",
-  64: "File List", 65: "File Download", 66: "File Delete", 67: "File Abort", 255: "Home / Idle"
+  64: "File List", 65: "File Download", 66: "File Delete", 67: "File Abort",
+  71: "AP Doppelgänger", 255: "Home / Idle"
 };
+// Status reports a View ID, while commands use opcodes. View 58 is AP Doppelgänger.
+const STATUS_VIEW_NAMES = { 58: "AP Doppelgänger" };
 
 const $ = (id) => document.getElementById(id);
 const log = (m) => {
@@ -2985,6 +2990,12 @@ function exportDeauthCsv() {
 }
 
 function parseResult(dv, c){
+  if (dv.byteLength >= 2 && dv.getUint8(0) === 11) {  // AP Doppelgänger telemetry (UTF-8 text)
+    const row = new TextDecoder().decode(
+      new Uint8Array(dv.buffer, dv.byteOffset + 1, dv.byteLength - 1));
+    if (/^\$DOPPEL,(START|ALERT|STOP|ERROR|STATUS),/.test(row)) log("[" + c.name + "] " + row);
+    return;
+  }
   if (dv.byteLength >= 1 && dv.getUint8(0) === 10) {
     let line = "";
     for (let k = 1; k < dv.byteLength; k++) line += String.fromCharCode(dv.getUint8(k));
@@ -3306,7 +3317,7 @@ function renderStats(){
   if (s.fleetRunning) {
     toolName = "Fleet Wardrive";
   } else if (s.tool != null) {
-    toolName = (s.tool === 19 || s.tool === 7) ? "Wardrive" : (TOOL_NAMES[s.tool] || ("Opcode #" + s.tool));
+    toolName = (s.tool === 19 || s.tool === 7) ? "Wardrive" : (STATUS_VIEW_NAMES[s.tool] || TOOL_NAMES[s.tool] || ("Opcode #" + s.tool));
   }
   $("tool").textContent = toolName;
   $("tool-badge").textContent = (s.tool != null ? ("#" + s.tool + " ") : "") + toolName;
@@ -3509,7 +3520,7 @@ updateEnabled(); renderConns(); renderStats(); initTopoCanvas();
 async function downloadWardriveCsv(){
   if (!wardriveRows.length){ log("no wardrive rows yet"); return; }
   const header =
-    "WigleWifi-1.6,appRelease=AxD,model=ESP32,release=1.7.8,device=AxD,display=none,board=AxD Bridge,brand=AxD\n" +
+    "WigleWifi-1.6,appRelease=AxD,model=ESP32,release=1.7.9,device=AxD,display=none,board=AxD Bridge,brand=AxD\n" +
     "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n";
   const text = header + wardriveRows.join("\n") + "\n";
   const fname = "wardrive-" + Date.now() + ".csv";

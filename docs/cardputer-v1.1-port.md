@@ -26,6 +26,11 @@ plain **~** key types punctuation in the editor.
 
 The Cardputer profile keeps the original ESP32's 32-result and 2.4 GHz feature
 limits. GPS is optional on the Grove UART (GPS TX to GPIO1, GPS RX to GPIO2).
+Solo Wardrive now attempts alternating Wi-Fi and BLE scans. If both controllers
+cannot run with enough internal memory, it falls back to Wi-Fi only. Physical
+coexistence testing on v1.1 is pending. Stop keeps the wardrive dashboard open
+with the last counts; Start begins a new CSV and Home exits.
+
 The board has no verified second radio chip; ESP-NOW bridge features need a
 separate compatible AxD node. The experimental
 [LILYGO T-Dongle-C5 bridge](t-dongle-c5-bridge.md) can provide the phone's BLE

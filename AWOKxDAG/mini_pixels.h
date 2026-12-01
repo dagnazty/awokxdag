@@ -5,7 +5,7 @@
 // The native UI uses this fixed palette. Two pixels share one byte, saving
 // 24 KB versus an RGB565 canvas while preserving all current UI colors.
 struct MiniPixels {
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   static constexpr int width = 240, height = 135;
 #else
   static constexpr int width = 128, height = 128;

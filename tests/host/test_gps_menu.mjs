@@ -16,7 +16,8 @@ function harness(mini=false) {
   const calls=[];
   const c=vm.createContext({gpsMenuPage:0,gpsDiagnosticsFromSettings:false,gpsMenuNotice:'',gpsStarted:true,gpsDataSeen:true,gpsLastDataMs:100,
     now:100,fix:false,gpsHasFix:()=>c.fix,millis:()=>c.now,
-    wardriveActive:false,linkWardriveActive:false,fleetActive:false,fleetListening:false,fleetWardriveOn:false,
+    wardriveActive:false,linkWardriveActive:false,splitWardriveStopped:false,
+    wardriveStats:{mode:0,id:0},fleetActive:false,fleetListening:false,fleetWardriveOn:false,
     fleetCoordinator:false,fleetMenuOpen:false,linkState:0,kLinkOff:0,kLinkDiscovering:1,kLinkAwaitConfirm:2,kLinkReady:3,
     linkPartnerLastSeenMs:100,kLinkPeerTimeoutMs:5000,kSettingNmeaEcho:64});
   const names=['drawHome','drawSettings','startWardrive','drawWardrive','openLinkWardrive','linkEnsureEspNow','drawLinkWardrive',
@@ -89,6 +90,34 @@ test('mode status distinguishes stopped, paired, joining and lost partner; Split
   t.linkTap(60,299);assert.deepEqual(t.actions(),['stopLinkWardrive','drawLinkWardrive']);
   t.c.fleetActive=true;assert.equal(t.c.driveModeState(),'Fleet: stopped / still joined');
   t.c.fleetActive=false;t.c.fleetListening=true;assert.equal(t.c.driveModeState(),'Fleet: waiting to join');
+});
+
+test('Solo footer stops in place, restarts, and leaves only through Home',()=>{
+  const input=readFileSync(new URL('../../AWOKxDAG/input.ino',import.meta.url),'utf8');
+  const first=input.indexOf('if (currentView == View::kWardrive) {',input.indexOf('void dispatchTouch(int x, int y) {'));
+  const next=input.indexOf('if (currentView == View::kBeaconFlood)',first);
+  assert.ok(first>0&&next>first);
+  const route=input.slice(first,next).replaceAll('View::','View.');
+  const calls=[];
+  const c=vm.createContext({View:{kWardrive:1},currentView:1,kDesignWidth:240,wardriveActive:true,
+    stopWardrive(){calls.push('stop');c.wardriveActive=false;},
+    drawWardrive(){calls.push('wardrive');c.currentView=1;},
+    startWardrive(){calls.push('start');c.wardriveActive=true;},
+    drawHome(){calls.push('home');c.currentView=0;}});
+  vm.runInContext(`function press(x) {${route}}`,c);
+  c.press(60);assert.deepEqual(calls,['stop','wardrive']);assert.equal(c.currentView,1);
+  c.press(60);assert.deepEqual(calls.slice(-1),['start']);assert.equal(c.wardriveActive,true);
+  c.press(180);assert.deepEqual(calls.slice(-2),['stop','home']);assert.equal(c.currentView,0);
+});
+
+test('stopped Split dashboard offers Start, Setup, and Home without losing its view',()=>{
+  const t=harness();
+  t.c.splitWardriveStopped=true;t.c.wardriveStats={mode:1,id:7};
+  t.linkTap(40,299);assert.deepEqual(t.actions(),['startLinkWardrive']);
+  t.linkTap(120,299);assert.deepEqual(t.actions().slice(-1),['drawLinkWardrive']);
+  assert.equal(t.c.splitWardriveStopped,false);
+  t.c.splitWardriveStopped=true;t.linkTap(200,299);
+  assert.deepEqual(t.actions().slice(-1),['drawHome']);
 });
 
 test('GPS and Link body controls dispatch before the generic footer-only gate',()=>{

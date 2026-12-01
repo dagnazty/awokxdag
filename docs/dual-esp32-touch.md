@@ -35,7 +35,10 @@ corners on the physical panel.
 
 - 2.4 GHz channels only (1–13).
 - 32-entry result tables; 128 Wardrive deduplication addresses.
-- Combined Wi-Fi+BLE views use Wi-Fi only. BLE-only tools remain available.
+- Solo Wardrive and other combined scan views attempt Wi-Fi + BLE scan windows.
+  If BLE initialization or the internal-memory check fails, the view falls back
+  to Wi-Fi only. BLE-only tools remain available. Physical coexistence testing
+  on these Touch revisions is pending.
 - Link Mode pairs with C5 units: the classic board takes 2.4 GHz, the C5 takes
   5 GHz. See [link-mode.md](link-mode.md).
 

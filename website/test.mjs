@@ -16,9 +16,42 @@ test('Remote UI parses source-prefixed fleet status per target', async () => {
   assert.match(html, /Screen chip:.*fleetDescription/s);
 });
 
+test('AP Doppelgänger is gated on a selected Wi-Fi target', async () => {
+  const html = await readFile(new URL('./public/control.html', import.meta.url), 'utf8');
+  assert.match(html, /id="cmds-target"[\s\S]*?data-op="71"/);
+  assert.match(html, /const TARGET_OPS = \[[^\]]*71[^\]]*\]/);
+  assert.match(html, /71:\s*"AP Doppelgänger"/);
+});
+
+test('AP Doppelgänger status View ID does not rename Spectrogram command', async () => {
+  const html = await readFile(new URL('./public/control.html', import.meta.url), 'utf8');
+  assert.match(html, /58:\s*"Spectrogram"/);
+  assert.match(html, /const STATUS_VIEW_NAMES = \{\s*58:\s*"AP Doppelgänger"\s*\}/);
+  assert.match(html, /STATUS_VIEW_NAMES\[s\.tool\]\s*\|\|\s*TOOL_NAMES\[s\.tool\]/);
+});
+
+test('AP Doppelgänger BLE telemetry logs without becoming a Wi-Fi result', async () => {
+  const html = await readFile(new URL('./public/control.html', import.meta.url), 'utf8');
+  const body = html.match(/function parseResult\(dv, c\)\{([\s\S]*?)\n\}\n\n\/\/ Parse live WiGLE/)?.[1];
+  assert.ok(body, 'parseResult body is present');
+  const parseResult = new Function('dv', 'c', 'log', 'TextDecoder', body);
+  const connection = { name: 'One C5', nets: new Map() };
+  const lines = [];
+  for (const event of ['START', 'ALERT', 'STOP', 'ERROR', 'STATUS']) {
+    const bytes = Uint8Array.from([11, ...Buffer.from(`$DOPPEL,${event},AA:BB:CC:DD:EE:FF,6`)]);
+    parseResult(new DataView(bytes.buffer), connection, line => lines.push(line), TextDecoder);
+  }
+  assert.equal(connection.nets.size, 0);
+  assert.deepEqual(lines.map(line => line.split(',')[1]), ['START', 'ALERT', 'STOP', 'ERROR', 'STATUS']);
+  assert.ok(lines.every(line => line.startsWith('[One C5] $DOPPEL,')));
+});
+
 test('Remote wardrive export stays aligned with firmware WiGLE 1.6 rows', async () => {
   const html = await readFile(new URL('./public/control.html', import.meta.url), 'utf8');
-  assert.match(html, /WigleWifi-1\.6,appRelease=AxD,model=ESP32,release=1\.7\.8/);
+  const firmware = await readFile(new URL('../AWOKxDAG/awok_common.h', import.meta.url), 'utf8');
+  const version = firmware.match(/kVersion\[\]\s*=\s*"([^\"]+)"/)?.[1];
+  assert.ok(version, 'firmware version is defined');
+  assert.ok(html.includes(`WigleWifi-1.6,appRelease=AxD,model=ESP32,release=${version}`));
   assert.match(html, /MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type/);
   assert.doesNotMatch(html, /WigleWifi_1\.4/);
   // Fleet Hunter support

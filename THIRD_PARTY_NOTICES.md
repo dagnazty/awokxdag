@@ -26,6 +26,15 @@ not copied into this repository. Piglet is distributed under the
 license](https://github.com/Hamspiced/piglet/blob/main/LICENSE). Thanks to
 Hamspiced for publishing Piglet and its ESP-NOW design openly.
 
+## Quartermaster — Valley Tech Solutions
+
+[Quartermaster](https://github.com/valleytechsolutions/Quartermaster) by
+**Valley Tech Solutions** informed AxD's wardrive reliability work through its
+GPS quality checks, UTC WiGLE logging, and resilient handling of saved rows. AxD
+implements its own GPS, SD, and Fleet behavior; Quartermaster source code was
+not copied into this repository. Quartermaster is distributed under
+[GPL-3.0](https://github.com/valleytechsolutions/Quartermaster/blob/main/LICENSE).
+
 ## ESP32 Marauder — justcallmekoko
 
 AxD's direct wardrive upload workflow references ESP32 Marauder's documented

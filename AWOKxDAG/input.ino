@@ -1,11 +1,11 @@
 // AWOKxDAG — touch + serial input dispatch (compiled as part of the sketch; see awok_common.h)
 
 #ifdef AWOK_MINI_DISPLAY
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
 bool cardputerSuppressCenter = false;
 #endif
 bool miniButtonDown(int pin) {
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   auto& keyboard = M5Cardputer.Keyboard;
   if (!keyboard.keysState().enter) cardputerSuppressCenter = false;
   if (currentView == View::kNetworkEdit && !keyboard.keysState().fn) return false;
@@ -508,6 +508,16 @@ void dispatchTouch(int x, int y) {
     }
     return;
   }
+  if (currentView == View::kApDoppelganger) {
+    if (x < kDesignWidth / 2) {
+      stopApDoppelganger();
+      drawReconMenu();
+    } else {
+      resetApDoppelganger();
+      drawApDoppelganger();
+    }
+    return;
+  }
   if (currentView == View::kDeauthForensics) {
     const int pages = deauthForensicsPageCount();
     if (pages > 1) {
@@ -592,10 +602,14 @@ void dispatchTouch(int x, int y) {
   }
   if (currentView == View::kWardrive) {
     if (x < kDesignWidth / 2) {
-      stopWardrive();
-      drawGps();
+      if (wardriveActive) {
+        stopWardrive();
+        drawWardrive();
+      } else {
+        startWardrive();
+      }
     } else {
-      stopWardrive();
+      if (wardriveActive) stopWardrive();
       drawHome();
     }
     return;
@@ -795,7 +809,7 @@ void dispatchTouch(int x, int y) {
   }
 }
 
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
 // The v1.1 keyboard reports the top-left ~ key as backtick or tilde.
 // Dispatch the screen's own Back/Cancel/Stop control so nested menus and
 // running tools keep their existing cleanup and return behavior.
@@ -866,7 +880,7 @@ bool toolBlocksSerialShortcuts() {
          probeLureActive || securityAuditActive || trackerScanActive ||
          bleIntelActive || spectrogramActive || harvesterActive || probeIntelActive || karmaWatchActive ||
          beaconWatchActive || authFloodActive || advancedWatchActive ||
-         wifi6IntelActive || deauthForensicsActive ||
+         wifi6IntelActive || deauthForensicsActive || apDoppelgangerActive ||
          locatorActive || fleetHuntActive || topologyActive || linkWardriveActive ||
          linkState == kLinkDiscovering || linkState == kLinkAwaitConfirm;
 }
@@ -902,10 +916,14 @@ bool stopActiveTools() {
   if (advancedWatchActive) stopAdvancedWatch();
   if (wifi6IntelActive) stopWifi6Intel();
   if (deauthForensicsActive) stopDeauthForensics();
+  if (apDoppelgangerActive) stopApDoppelganger();
   if (locatorActive) stopLocator();
   if (fleetHuntActive) stopFleetHunt();
   if (topologyActive) stopTopologyMap();
-  if (linkWardriveActive) stopLinkWardrive();
+  if (linkWardriveActive) {
+    if (fleetActive) fleetLeave();
+    else stopLinkWardrive();
+  }
   if (linkState == kLinkDiscovering || linkState == kLinkAwaitConfirm) {
     linkCancelPairing();
   }
@@ -913,6 +931,7 @@ bool stopActiveTools() {
 }
 
 void handleSerial() {
+  if (handleDeviceHealthSerial()) return;
   if (networkToolsOpen()) {
     handleNetworkSerial();
     return;

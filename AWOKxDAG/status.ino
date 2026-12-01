@@ -3,6 +3,54 @@
 
 uint32_t lastStatusDrawMs = 0;
 
+const char* resetReasonLabel(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_EXT: return "external reset";
+    case ESP_RST_SW: return "software reset";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "SDIO reset";
+    case ESP_RST_USB: return "USB reset";
+    case ESP_RST_JTAG: return "JTAG reset";
+    case ESP_RST_EFUSE: return "eFuse error";
+    case ESP_RST_PWR_GLITCH: return "power glitch";
+    case ESP_RST_CPU_LOCKUP: return "CPU lockup";
+    default: return "unknown";
+  }
+}
+
+void printDeviceHealth() {
+  const esp_reset_reason_t reset = esp_reset_reason();
+  const uint32_t internalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  constexpr bool gpsSupported = AwokPins::kGpsRx >= 0 && AwokPins::kGpsTx >= 0;
+  Serial.printf("[health] board=%s chip=%s firmware=%s build=%s uptime_ms=%lu reset=%s (%d)\n",
+                AwokPins::kBoardLabel, AwokPins::kChipLabel, kVersion, kBuildId,
+                static_cast<unsigned long>(millis()), resetReasonLabel(reset),
+                static_cast<int>(reset));
+  Serial.printf("[health] internal_min_free=%u sd=%s gps=%s\n",
+                static_cast<unsigned>(heap_caps_get_minimum_free_size(internalCaps)),
+                sdReady ? "mounted" : "not mounted",
+                gpsSupported ? gpsReceptionLabel() : "UNSUPPORTED");
+  logMemory("USB health");
+}
+
+bool handleDeviceHealthSerial() {
+  int next = Serial.peek();
+  while (next == '\r' || next == '\n') {
+    Serial.read();
+    next = Serial.peek();
+  }
+  if (next != 'i' && next != 'I') return false;
+  Serial.read();
+  printDeviceHealth();
+  return true;
+}
+
 String uptimeString() {
   const uint32_t s = millis() / 1000;
   char buf[12];
