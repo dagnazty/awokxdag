@@ -35,8 +35,10 @@ Up, Right, and Down rely on the board's external biasing. Left on GPIO13 uses
 ## Runtime limits
 
 Same as the original Touch profiles: 2.4 GHz only, 32-entry tables, 128
-Wardrive addresses, Wi-Fi-only combined views. Mini dual-radio admission is
-off on classic ESP32 (no verified PSRAM on these display pins).
+Wardrive addresses. Solo Wardrive and other combined scan views attempt
+Wi-Fi + BLE scan windows, then fall back to Wi-Fi only if BLE initialization or
+the internal-memory check fails. There is no verified PSRAM on these display
+pins; physical coexistence testing on the original Mini is pending.
 
 GPS defaults to **9600** baud on original Mini (C5 Mini stays at 115200). Cycle
 baud from the GPS screen if the module is configured differently.

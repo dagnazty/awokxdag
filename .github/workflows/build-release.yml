@@ -1,13 +1,13 @@
 name: Build & Release
 
-# Manually triggered from the Actions tab. Set the release version there.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.0)"
+        description: "Release version matching the firmware (e.g. 1.7.9)"
+        type: string
         required: true
-        default: "1.7.8"
+        default: "1.7.9"
       prerelease:
         description: "Mark as pre-release?"
         type: boolean
@@ -16,216 +16,288 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: firmware-release-${{ inputs.version }}
+
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version and tag
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          firmware_version=$(python3 scripts/firmware_build_info.py version)
+          if [[ $REQUESTED_VERSION != "$firmware_version" ]]; then
+            printf 'Release version %s must match firmware version %s.\n' \
+              "$REQUESTED_VERSION" "$firmware_version" >&2
+            exit 1
+          fi
+
+          ref="refs/tags/v$firmware_version"
+          refs=$(git ls-remote origin "$ref" "$ref^{}")
+          tagged_commit=$(awk -v ref="$ref" '
+            $2 == ref { direct = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { print peeled ? peeled : direct }
+          ' <<< "$refs")
+          if [[ -n $tagged_commit && $tagged_commit != "$GITHUB_SHA" ]]; then
+            printf '%s already points to %s. The selected commit is %s.\n' \
+              "$ref" "$tagged_commit" "$GITHUB_SHA" >&2
+            exit 1
+          fi
+
+      - name: Test firmware build and flash tools
+        run: python3 -m unittest discover -s tests/host -p test_firmware_tools.py
+
+      - name: Verify every registered board is in this release
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          sys.path.insert(0, "scripts")
+          from firmware_boards import BOARDS
+
+          source = Path(".github/workflows/build-release.yml").read_text()
+          listed = re.findall(
+              r'(?m)^          - board: ([a-z0-9-]+)\n'
+              r'            variant: ([a-z0-9-]+)\n'
+              r'            define: ([A-Z0-9_]+)\n'
+              r'            label: "([^"]+)"\n'
+              r'            fqbn: "([^"]+)"\n'
+              r'            ble: ([a-z0-9-]+)$',
+              source,
+          )
+          expected = [
+              (name, profile.release_variant, profile.define, profile.label,
+               profile.fqbn, profile.ble)
+              for name, profile in BOARDS.items()
+          ]
+          if len(listed) != len(expected) or set(listed) != set(expected):
+              raise SystemExit(
+                  f"Release matrix differs from the board registry. "
+                  f"Listed: {listed}; expected: {expected}"
+              )
+          variants = [profile.release_variant for profile in BOARDS.values()]
+          if len(variants) != len(set(variants)):
+              raise SystemExit("Release asset prefixes must be unique per board")
+          print(f"Release will build all {len(listed)} registered boards:")
+          for name, variant, define, label, fqbn, ble in listed:
+              print(f"  {label}: {name} -> awokxdag-{variant}-*.bin")
+          PY
+
   build:
+    needs: validate
+    name: Build ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: touch
+          - board: dual-c5-touch
+            variant: touch
             define: AWOK_DUAL_C5_TOUCH
             label: "Dual C5 Touch"
             fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
-          - variant: pancake
-            define: PANCAKE_C5
-            label: "Pancake C5"
-            fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
-          - variant: mini
+            ble: gatt-audit
+          - board: dual-c5-mini
+            variant: mini
             define: AWOK_DUAL_C5_MINI
             label: "Dual C5 Mini"
             fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
-          - variant: marauder-mini-v3
+            ble: gatt-audit
+          - board: marauder-mini-v3
+            variant: marauder-mini-v3
             define: AWOK_MARAUDER_MINI_V3
             label: "Marauder Mini v3"
             fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
-          - variant: nm-cyd-c5
+            ble: observer
+          - board: pancake-c5
+            variant: pancake
+            define: PANCAKE_C5
+            label: "Pancake C5"
+            fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
+            ble: observer
+          - board: nm-cyd-c5
+            variant: nm-cyd-c5
             define: AWOK_NM_CYD_C5
             label: "NM-CYD-C5"
             fqbn: "esp32:esp32:esp32c5:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled"
-          - variant: cyd-2432s028
+            ble: gatt-audit
+          - board: cyd-2432s028
+            variant: cyd-2432s028
             define: AWOK_CYD_2432S028
             label: "CYD ESP32-2432S028"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: halehound-e32r28t
+            ble: observer
+          - board: halehound-e32r28t
+            variant: halehound-e32r28t
             define: AWOK_HALEHOUND_E32R28T
             label: "HaleHound E32R28T"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: halehound-e32r35t
+            ble: observer
+          - board: halehound-e32r35t
+            variant: halehound-e32r35t
             define: AWOK_HALEHOUND_E32R35T
             label: "HaleHound E32R35T"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: halehound-nm-rf-hat
+            ble: observer
+          - board: halehound-nm-rf-hat
+            variant: halehound-nm-rf-hat
             define: AWOK_HALEHOUND_NM_RF_HAT
             label: "HaleHound NM-RF-Hat"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: cardputer-v11
+            ble: observer
+          - board: cardputer-v11
+            variant: cardputer-v11
             define: AWOK_CARDPUTER_V11
             label: "M5Stack Cardputer v1.1"
             fqbn: "esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=disabled,CDCOnBoot=cdc"
-          - variant: esp32-touch-v1
+            ble: observer
+          - board: cardputer-adv
+            variant: cardputer-adv
+            define: AWOK_CARDPUTER_ADV
+            label: "M5Stack Cardputer ADV"
+            fqbn: "esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=disabled,CDCOnBoot=cdc"
+            ble: observer
+          - board: dual-esp32-touch-v1
+            variant: esp32-touch-v1
             define: AWOK_DUAL_ESP32_TOUCH_V1
             label: "Dual ESP32 Touch v1"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: esp32-touch-v2
+            ble: observer
+          - board: dual-esp32-touch-v2
+            variant: esp32-touch-v2
             define: AWOK_DUAL_ESP32_TOUCH_V2
             label: "Dual ESP32 Touch v2"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: esp32-touch-v3
+            ble: observer
+          - board: dual-esp32-touch-v3
+            variant: esp32-touch-v3
             define: AWOK_DUAL_ESP32_TOUCH_V3
             label: "Dual ESP32 Touch v3"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: esp32-mini-v1
+            ble: observer
+          - board: dual-esp32-mini-v1
+            variant: esp32-mini-v1
             define: AWOK_DUAL_ESP32_MINI_V1
             label: "Dual ESP32 Mini v1"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: esp32-mini-v2
+            ble: observer
+          - board: dual-esp32-mini-v2
+            variant: esp32-mini-v2
             define: AWOK_DUAL_ESP32_MINI_V2
             label: "Dual ESP32 Mini v2"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: esp32-mini-v3
+            ble: observer
+          - board: dual-esp32-mini-v3
+            variant: esp32-mini-v3
             define: AWOK_DUAL_ESP32_MINI_V3
             label: "Dual ESP32 Mini v3"
             fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
-          - variant: bridge
-            label: "Dual C5 Bridge (headless BLE<->ESP-NOW)"
-            board: dual-c5-bridge
-          - variant: lilygo-t-dongle-c5-bridge
+            ble: observer
+          - board: dual-c5-bridge
+            variant: bridge
+            define: AWOK_DUAL_C5_BRIDGE
+            label: "Dual C5 Bridge"
+            fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
+            ble: bridge
+          - board: lilygo-t-dongle-c5-bridge
+            variant: lilygo-t-dongle-c5-bridge
+            define: AWOK_LILYGO_T_DONGLE_C5_BRIDGE
             label: "LILYGO T-Dongle-C5 Bridge"
-            board: lilygo-t-dongle-c5-bridge
-          - variant: esp32-touch-bridge-v1
+            fqbn: "esp32:esp32:esp32c5:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,CDCOnBoot=cdc"
+            ble: bridge
+          - board: dual-esp32-touch-bridge-v1
+            variant: esp32-touch-bridge-v1
+            define: AWOK_DUAL_ESP32_TOUCH_BRIDGE_V1
             label: "Dual ESP32 Touch Bridge v1"
-            board: dual-esp32-touch-bridge-v1
-          - variant: esp32-touch-bridge-v2
+            fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
+            ble: bridge
+          - board: dual-esp32-touch-bridge-v2
+            variant: esp32-touch-bridge-v2
+            define: AWOK_DUAL_ESP32_TOUCH_BRIDGE_V2
             label: "Dual ESP32 Touch Bridge v2"
-            board: dual-esp32-touch-bridge-v2
-          - variant: esp32-touch-bridge-v3
+            fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
+            ble: bridge
+          - board: dual-esp32-touch-bridge-v3
+            variant: esp32-touch-bridge-v3
+            define: AWOK_DUAL_ESP32_TOUCH_BRIDGE_V3
             label: "Dual ESP32 Touch Bridge v3"
-            board: dual-esp32-touch-bridge-v3
-          - variant: esp32-mini-bridge-v1
+            fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
+            ble: bridge
+          - board: dual-esp32-mini-bridge-v1
+            variant: esp32-mini-bridge-v1
+            define: AWOK_DUAL_ESP32_MINI_BRIDGE_V1
             label: "Dual ESP32 Mini Bridge v1"
-            board: dual-esp32-mini-bridge-v1
-          - variant: esp32-mini-bridge-v2
+            fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
+            ble: bridge
+          - board: dual-esp32-mini-bridge-v2
+            variant: esp32-mini-bridge-v2
+            define: AWOK_DUAL_ESP32_MINI_BRIDGE_V2
             label: "Dual ESP32 Mini Bridge v2"
-            board: dual-esp32-mini-bridge-v2
-          - variant: esp32-mini-bridge-v3
+            fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
+            ble: bridge
+          - board: dual-esp32-mini-bridge-v3
+            variant: esp32-mini-bridge-v3
+            define: AWOK_DUAL_ESP32_MINI_BRIDGE_V3
             label: "Dual ESP32 Mini Bridge v3"
-            board: dual-esp32-mini-bridge-v3
+            fqbn: "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled"
+            ble: bridge
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: arduino/setup-arduino-cli@v2
 
-      - name: Install arduino-cli
-        uses: arduino/setup-arduino-cli@v2
-
-      - name: Install ESP32 core
+      - name: Install ESP32 core and libraries
+        env:
+          BOARD: ${{ matrix.board }}
         run: |
+          retry() {
+            local delay=$1
+            shift
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then
+                return 0
+              fi
+              if [[ $attempt != 5 ]]; then
+                echo "::warning::Dependency install attempt $attempt failed; retrying in ${delay}s"
+                sleep "$delay"
+              fi
+            done
+            return 1
+          }
+
           arduino-cli config init
           arduino-cli config add board_manager.additional_urls \
             https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          # The Espressif/Arduino download CDN intermittently returns 504s on
-          # the core's tool downloads (e.g. mklittlefs), which fails the whole
-          # matrix. Retry with backoff so a transient hiccup doesn't block the
-          # build; update-index + install are both idempotent/resumable.
-          for i in 1 2 3 4 5; do
-            arduino-cli core update-index && \
-            arduino-cli core install esp32:esp32@3.3.10 && break
-            echo "::warning::core install attempt $i failed; retrying in 30s"
-            sleep 30
-          done
-          arduino-cli core list | grep -q "esp32:esp32" \
-            || { echo "::error::esp32 core install failed after retries"; exit 1; }
+          retry 30 arduino-cli core update-index
+          retry 30 arduino-cli core install esp32:esp32@3.3.10
+          retry 20 arduino-cli lib install \
+            "Adafruit GFX Library" \
+            "Adafruit ILI9341" \
+            "Adafruit ST7735 and ST7789 Library" \
+            "Adafruit BusIO" \
+            "NimBLE-Arduino@2.5.1" \
+            "XPT2046_Touchscreen" \
+            "TinyGPSPlus"
+          if [[ $BOARD == cardputer-* ]]; then
+            retry 20 arduino-cli lib install \
+              "M5GFX@0.2.27" \
+              "M5Unified@0.2.20" \
+              "M5Cardputer@1.1.1"
+          fi
 
-      - name: Install libraries
-        run: |
-          for i in 1 2 3 4 5; do
-            arduino-cli lib install \
-              "Adafruit GFX Library" \
-              "Adafruit ILI9341" \
-              "Adafruit ST7735 and ST7789 Library" \
-              "Adafruit BusIO" \
-              "NimBLE-Arduino@2.5.1" \
-              "XPT2046_Touchscreen" \
-              "TinyGPSPlus" && break
-            echo "::warning::lib install attempt $i failed; retrying in 20s"
-            sleep 20
-          done
+      - name: Compile and package ${{ matrix.label }}
+        env:
+          BOARD: ${{ matrix.board }}
+        run: python3 scripts/build_firmware.py "$BOARD" --release-dir release
 
-      - name: Install Cardputer libraries
-        if: ${{ matrix.variant == 'cardputer-v11' }}
-        run: |
-          arduino-cli lib install \
-            "M5GFX@0.2.27" \
-            "M5Unified@0.2.20" \
-            "M5Cardputer@1.1.1"
-
-      - name: Compile ${{ matrix.label }} (produces the merged image)
-        if: ${{ !matrix.board }}
-        # -z muldefs lets our ieee80211_raw_frame_sanity_check override win over
-        # the one in libnet80211.a (a stock core has this empty; enabling raw
-        # deauth injection). --wrap=esp_wifi_init trims STA RX/TX buffers +
-        # CSI/AMPDU; --wrap=esp_bt_controller_init trims the BLE controller's
-        # duplicate lists. -D${{ matrix.define }} selects the board profile
-        # (pins, display, radio memory policy) independent of the sketch's
-        # Arduino IDE default.
-        # AWOKxDAG is BLE Observer-only (scan; no client/server/adv anywhere in
-        # the sketch). C5 screen boards retain Central for GATT audit; other
-        # screen boards trim Central/Peripheral/Broadcaster.
-        # The actual fix for BLE scan failing with HCI "Memory Capacity
-        # Exceeded" (NimBLE rc=519) on the C5 is the time-multiplex
-        # RadioScheduler (only one radio DMA-resident at a time) -- the C5's
-        # ~70 KB DMA pool cannot hold Wi-Fi + the BLE controller together.
-        # (NimBLE buffer-count and MEM_ALLOC_MODE macros are NOT overridable by
-        # -D here: the core's generated sdkconfig.h #defines them
-        # unconditionally and silently wins.)
-        # build.code_debug=1 is Error-level CORE_DEBUG_LEVEL: silent unless
-        # something is wrong, but it's what surfaces NimBLE's own error rc
-        # codes, which are compiled out entirely at the default level 0.
-        run: |
-          CENTRAL_FLAG="-DCONFIG_BT_NIMBLE_ROLE_CENTRAL_DISABLED"
-          case "${{ matrix.define }}" in
-            AWOK_DUAL_C5_TOUCH|AWOK_DUAL_C5_MINI|AWOK_NM_CYD_C5) CENTRAL_FLAG="" ;;
-          esac
-          arduino-cli compile \
-            --fqbn "${{ matrix.fqbn }}" \
-            --build-property "compiler.c.elf.extra_flags=-Wl,-z,muldefs -Wl,--wrap=esp_wifi_init -Wl,--wrap=esp_bt_controller_init" \
-            --build-property "compiler.cpp.extra_flags=-D${{ matrix.define }} ${CENTRAL_FLAG} -DCONFIG_BT_NIMBLE_ROLE_PERIPHERAL_DISABLED -DCONFIG_BT_NIMBLE_ROLE_BROADCASTER_DISABLED" \
-            --build-property "build.code_debug=1" \
-            --build-path "build-${{ matrix.variant }}" \
-            AWOKxDAG/AWOKxDAG.ino
-
-      - name: Compile ${{ matrix.label }} (headless bridge profile)
-        if: ${{ matrix.board }}
-        # Bridge profiles keep NimBLE Peripheral + Broadcaster + Observer and
-        # compile the same full firmware headlessly; build_firmware.py encodes
-        # those flags.
-        run: python3 scripts/build_firmware.py ${{ matrix.board }}
-
-      - name: Stage ${{ matrix.label }} artifacts
-        if: ${{ !matrix.board }}
-        run: |
-          mkdir -p release
-          b="build-${{ matrix.variant }}"
-          v="${{ matrix.variant }}"
-          cp "$b/AWOKxDAG.ino.merged.bin"     "release/awokxdag-$v-merged.bin"
-          cp "$b/AWOKxDAG.ino.bin"            "release/awokxdag-$v-app.bin"
-          cp "$b/AWOKxDAG.ino.bootloader.bin" "release/awokxdag-$v-bootloader.bin"
-          cp "$b/AWOKxDAG.ino.partitions.bin" "release/awokxdag-$v-partitions.bin"
-          cp "$b/boot_app0.bin"               "release/awokxdag-$v-boot_app0.bin"
-          ls -la release
-
-      - name: Stage ${{ matrix.label }} artifacts (bridge)
-        if: ${{ matrix.board }}
-        run: |
-          mkdir -p release
-          v="${{ matrix.variant }}"
-          d=$(ls -d build/${{ matrix.board }}-*/ | head -1)
-          for s in merged app bootloader partitions boot_app0; do
-            cp "$d"/awokxdag-*-${{ matrix.board }}-$s.bin "release/awokxdag-$v-$s.bin"
-          done
-          ls -la release
-
-      - name: Upload ${{ matrix.label }} artifacts
+      - name: Upload ${{ matrix.label }} images and build info
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.variant }}
@@ -236,6 +308,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -243,48 +318,61 @@ jobs:
           pattern: release-*
           merge-multiple: true
 
-      - name: Checksums
+      - name: Write checksums
+        working-directory: release
         run: |
-          cd release
-          sha256sum * > SHA256SUMS
-          ls -la
+          LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+
+      - name: Write release notes
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          printf 'AWOKxDAG v%s firmware.\n\n' "$RELEASE_VERSION" > release-notes.md
+          python3 scripts/firmware_boards.py release-notes >> release-notes.md
+          cat >> release-notes.md <<'NOTES'
+
+          Choose the image for the exact board profile. Cardputer v1.1 and ADV
+          use different keyboard hardware and have separate images. Both have
+          8 MB flash, no PSRAM, and 2.4 GHz Wi-Fi; see
+          `docs/cardputer-v1.1-port.md` and `docs/cardputer-adv-port.md`.
+
+          NM-CYD-C5 is an experimental 16 MB C5 profile with a 240x320 ST7789,
+          XPT2046 touch, microSD, and optional UART GPS (`docs/nm-cyd-c5.md`).
+          Classic CYD and HaleHound profiles are experimental 4 MB ESP32 builds
+          with touch and SD. Their default profiles have no GPS; use a
+          GPS-equipped coordinator for Fleet Wardrive. The NM-RF-Hat profile
+          does not drive the Hat's external radios (`docs/cyd-halehound-port.md`).
+          The experimental T-Dongle-C5 bridge provides BLE phone control and is
+          designed to relay screen-chip commands to a separate Cardputer over
+          ESP-NOW; end-to-end relay validation is still pending
+          (`docs/t-dongle-c5-bridge.md`).
+
+          Original ESP32 and Cardputer ESP32-S3 builds support 2.4 GHz only.
+          Solo Wardrive attempts alternating Wi-Fi/BLE scan windows and falls
+          back to Wi-Fi only if BLE initialization or memory is insufficient.
+          Cardputer ADV handoffs have been observed on hardware; v1.1 and
+          classic ESP32 coexistence still need physical checks. C5 Mini uses
+          PSRAM-backed result tables. See the board port documentation for
+          other hardware support and validation status.
+
+          Write your board's merged image at `0x0`. Select `--chip esp32` for
+          original boards, `--chip esp32c5` for C5, or `--chip esp32s3` for
+          Cardputer v1.1 or ADV. For component images, bootloader offsets are `0x1000`
+          (ESP32), `0x2000` (C5), and `0x0` (S3). Partitions start at `0x8000`,
+          boot_app0 at `0xe000`, and the app at `0x10000`.
+
+          Verify `SHA256SUMS` and keep a backup before installing. Each board's
+          build information records the source revision and image checksums.
+          NOTES
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.version }}
           name: AWOKxDAG v${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
           prerelease: ${{ inputs.prerelease }}
-          body: |
-            AWOKxDAG v${{ inputs.version }} — ESP32-C5, original ESP32, and Cardputer v1.1 firmware.
-
-            - **Dual C5 Touch / Mini** — prefixes `awokxdag-touch-…` / `awokxdag-mini-…`
-            - **NM-CYD-C5** (experimental) — `awokxdag-nm-cyd-c5-…`
-            - **Classic CYD and HaleHound boards** (experimental) — `awokxdag-cyd-2432s028-…` and `awokxdag-halehound-…`
-            - **M5Stack Cardputer v1.1** (experimental) — `awokxdag-cardputer-v11-…`
-            - **LILYGO T-Dongle-C5 bridge** (experimental) — `awokxdag-lilygo-t-dongle-c5-bridge-…`
-            - **Original Dual ESP32 Touch v1/v2/v3** (experimental) — `awokxdag-esp32-touch-v<revision>-…`
-            - **Original Dual ESP32 Mini v1/v2/v3** (experimental) — `awokxdag-esp32-mini-v<revision>-…`
-            - **C5 and original ESP32 headless bridges** — `awokxdag-bridge-…` / `awokxdag-esp32-*-bridge-v<revision>-…`
-
-            Original ESP32 builds support 2.4 GHz only, 32-entry result tables,
-            and separate Wi-Fi/BLE operation. See the board port documentation
-            for physical validation status. C5 Mini retains PSRAM-backed tables
-            and memory-checked dual-radio operation. Cardputer v1.1 uses the
-            ESP32-S3, has no PSRAM, and supports 2.4 GHz only; see
-            `docs/cardputer-v1.1-port.md` for controls and validation status.
-            NM-CYD-C5 uses its onboard 240x320 ST7789, XPT2046 touch, SD slot,
-            and optional LP-UART GPS; see `docs/nm-cyd-c5.md`.
-            Classic CYD/HaleHound targets use the 4 MB ESP32, onboard touch and
-            SD, and coordinator GPS for Fleet rows; see `docs/cyd-halehound-port.md`.
-            The T-Dongle-C5 bridge uses the BLE phone control page and relays
-            screen-chip commands to the Cardputer over ESP-NOW; see
-            `docs/t-dongle-c5-bridge.md` for setup and validation status.
-
-            Write your board's merged image at `0x0`. Select `--chip esp32` for
-            original boards, `--chip esp32c5` for C5, or `--chip esp32s3` for
-            Cardputer v1.1. For component images, bootloader offsets are
-            `0x1000` (ESP32), `0x2000` (C5), and `0x0` (S3); partitions `0x8000`,
-            boot_app0 `0xe000`, app `0x10000`. Verify SHA256SUMS and keep a backup
-            before installing.
+          body_path: release-notes.md
           files: release/*
+          fail_on_unmatched_files: true

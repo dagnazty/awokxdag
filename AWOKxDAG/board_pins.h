@@ -18,8 +18,11 @@
      defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V1) + \
      defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V2) + \
      defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V3) + \
-     defined(AWOK_CARDPUTER_V11)) != 1
+     defined(AWOK_CARDPUTER_V11) + defined(AWOK_CARDPUTER_ADV)) != 1
 #error "Select exactly one AWOK board profile"
+#endif
+#if defined(AWOK_CARDPUTER_V11) || defined(AWOK_CARDPUTER_ADV)
+#define AWOK_CARDPUTER
 #endif
 #if defined(AWOK_NM_CYD_C5)
 // NM-CYD-C5 uses the same 240x320 UI as Touch, but its panel controller is
@@ -54,7 +57,7 @@
     defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V3)
 #define AWOK_HEADLESS
 #endif
-#if defined(AWOK_CARDPUTER_V11) || defined(AWOK_DUAL_C5_MINI) || \
+#if defined(AWOK_CARDPUTER) || defined(AWOK_DUAL_C5_MINI) || \
     defined(AWOK_MARAUDER_MINI_V3) || defined(AWOK_DUAL_ESP32_MINI_V1) || \
     defined(AWOK_DUAL_ESP32_MINI_V2) || defined(AWOK_DUAL_ESP32_MINI_V3)
 #define AWOK_MINI_DISPLAY
@@ -74,10 +77,10 @@
     defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V3)
 #define AWOK_CLASSIC_MINI_WIRING
 #endif
-#if defined(AWOK_CARDPUTER_V11)
+#if defined(AWOK_CARDPUTER)
 #define AWOK_CLASSIC_ESP32  // existing 2.4 GHz / low-memory feature paths
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
-#error "Cardputer v1.1 requires ESP32-S3"
+#error "Cardputer profiles require ESP32-S3"
 #endif
 #elif defined(AWOK_CLASSIC_CYD) || \
     defined(AWOK_DUAL_ESP32_TOUCH_V1) || defined(AWOK_DUAL_ESP32_TOUCH_V2) || \
@@ -100,8 +103,10 @@
 #endif
 
 namespace AwokPins {
-#ifdef AWOK_CARDPUTER_V11
-// M5Stack Cardputer v1.1 pin map. The screen uses M5GFX on its own SPI bus;
+#ifdef AWOK_CARDPUTER
+// M5Stack Cardputer v1.1 / ADV shared pin map. M5Cardputer auto-selects the
+// v1.1 GPIO keyboard or ADV TCA8418 I2C keyboard after M5GFX board detection.
+// The screen uses M5GFX on its own SPI bus;
 // global SPI is reserved for the microSD socket.
 constexpr int kSpiSck = 40;
 constexpr int kSpiMiso = 39;
@@ -123,7 +128,11 @@ constexpr int kGpsUart = 1;
 constexpr int kGpsRx = 1;  // optional Grove UART: GPS TX -> GPIO1
 constexpr int kGpsTx = 2;  // optional Grove UART: GPS RX <- GPIO2
 constexpr unsigned long kGpsBaud = 9600;
+#ifdef AWOK_CARDPUTER_ADV
+constexpr char kBoardLabel[] = "Cardputer ADV";
+#else
 constexpr char kBoardLabel[] = "Cardputer v1.1";
+#endif
 constexpr char kChipLabel[] = "ESP32-S3";
 constexpr bool kDualBand = false;
 #elif defined(AWOK_CLASSIC_CYD)
@@ -329,8 +338,9 @@ constexpr bool kBacklightOn = true;
 constexpr int kTouchCs = 3;
 #endif
 constexpr int kSdCs = 10;
-#endif  // PANCAKE_DISPLAY
+#endif  // AWOK_LILYGO_T_DONGLE_C5_BRIDGE
 
+#ifndef AWOK_LILYGO_T_DONGLE_C5_BRIDGE
 constexpr int kGpsUart = 1;
 #if defined(AWOK_NM_CYD_C5)
 constexpr int kGpsRx = 4;   // LP-UART RX <- GPS TX
@@ -341,8 +351,9 @@ constexpr int kGpsRx = 14;  // ESP RX <- GPS TX
 constexpr int kGpsTx = 13;  // ESP TX -> GPS RX
 constexpr unsigned long kGpsBaud = 115200;  // confirmed on Touch and Mini
 #endif
-#endif
-#endif
+#endif  // AWOK_LILYGO_T_DONGLE_C5_BRIDGE
+#endif  // PANCAKE_DISPLAY
+#endif  // AWOK_CARDPUTER / AWOK_CLASSIC_CYD
 // Disabled until a board-specific voltage divider is verified.
 constexpr int kBatteryAdc = -1;
 constexpr float kBatteryDivider = 2.0f;

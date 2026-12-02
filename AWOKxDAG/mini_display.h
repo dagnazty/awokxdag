@@ -1,7 +1,7 @@
 #pragma once
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
 #include <M5Cardputer.h>
 #endif
 #include <new>
@@ -31,7 +31,7 @@ class MiniCanvas : public Adafruit_GFX {
 class AwokMiniDisplay : public Adafruit_GFX {
  public:
   AwokMiniDisplay() : Adafruit_GFX(MiniPixels::width, MiniPixels::height)
-#ifndef AWOK_CARDPUTER_V11
+#ifndef AWOK_CARDPUTER
       ,
       panel_(&SPI, AwokPins::kDisplayCs, AwokPins::kDisplayDc,
              AwokPins::kDisplayReset) {}
@@ -39,8 +39,14 @@ class AwokMiniDisplay : public Adafruit_GFX {
       {}
 #endif
   bool begin() {
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
     M5Cardputer.begin();
+#ifdef AWOK_CARDPUTER_ADV
+    const auto detectedBoard = M5.getBoard();
+    Serial.printf("[cardputer] ADV hardware detected=%s (M5 board=%d)\n",
+                  detectedBoard == m5::board_t::board_M5CardputerADV ? "yes" : "no",
+                  static_cast<int>(detectedBoard));
+#endif
     panel_.setRotation(1);
     panel_.setBrightness(255);
 #else
@@ -86,7 +92,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
   }
   void header(const char* title, const char* detail) {
     layout.header(title);
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
     if (*detail) {
       auto* item = layout.add(0, -1);
       if (item) strncpy(item->label, detail, MiniLayout::textBytes - 1);
@@ -144,7 +150,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
                 AwokKeyboard::Mode mode, bool pending) {
     if (!keyboardActive_) {
       keyboardFocus_ = 1;  // 2 / abc
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
       editorAction_ = 2;
 #endif
     }
@@ -184,7 +190,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
       x = layout.items[i].targetX; y = layout.items[i].targetY; return true;
     }
     if (!keyboardActive_) return layout.selection(x, y);
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
     return false;  // Cardputer editor actions are handled by physical keys.
 #else
     const auto key = AwokKeyboard::key(keyboardFocus_, keyboardMode_);
@@ -201,7 +207,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
       redraw_ = true; return;
     }
     if (keyboardActive_) {
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
       if (direction < 0) editorAction_ = std::max(0, editorAction_ - 1);
       else if (direction > 0) editorAction_ = std::min(2, editorAction_ + 1);
 #else
@@ -311,7 +317,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
       canvas_->setCursor(MiniPixels::width - 27, 2); canvas_->print("GPS");
       canvas_->fillCircle(MiniPixels::width - 4, 5, 2, gpsColor);
     }
-#ifndef AWOK_CARDPUTER_V11
+#ifndef AWOK_CARDPUTER
     if (detail_[0]) {
       char sub[MiniLayout::columns + 2] = {};
       strncpy(sub, detail_, MiniLayout::columns + 1);
@@ -368,7 +374,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
                            MiniPixels::width, ST7735_BLUE);
     canvas_->setTextColor(layout.overflow ? ST7735_RED : ST7735_CYAN);
     canvas_->setCursor(1, MiniPixels::height - 10);
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
     canvas_->print(layout.overflow ? "Content limit reached"
                                    : ";up ,left .down /right Enter ~:back");
 #else
@@ -397,7 +403,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
     canvas_->setTextColor(keyboardLength_ == keyboardLimit_ ? ST7735_YELLOW : ST7735_CYAN);
     canvas_->setCursor(2, 27);
     canvas_->printf("%d/%d", keyboardLength_, keyboardLimit_);
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
     canvas_->setTextColor(ST7735_WHITE);
     canvas_->setCursor(2, 45); canvas_->print("Type normally; punctuation works.");
     canvas_->setCursor(2, 59); canvas_->print("Fn + ; , . /: move action");
@@ -444,7 +450,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
   char dashboardLines_[9][MiniLayout::columns + 1] = {};
   uint16_t dashboardColors_[9] = {};
   bool keyboardActive_ = false, keyboardPending_ = false;
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
  public:
   int editorAction() const { return editorAction_; }
  private:
@@ -487,7 +493,7 @@ class AwokMiniDisplay : public Adafruit_GFX {
     }
     canvas_->drawFastVLine(7, y, MiniLayout::pitch, ST7735_BLUE);
   }
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   decltype(M5Cardputer.Display)& panel_ = M5Cardputer.Display;
 #else
   Adafruit_ST7735 panel_;

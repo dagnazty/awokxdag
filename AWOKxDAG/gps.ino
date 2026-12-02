@@ -212,8 +212,21 @@ bool gpsHasFix() {
   return gps.location.isValid() && gps.location.age() < 5000;
 }
 
+// WiGLE points need a recent position, useful accuracy, and a real UTC clock.
+// HDOP 5 corresponds to roughly 25 m with the estimate used in CSV rows.
+bool wardriveHasUsableFix() {
+  return gpsHasFix() && gps.hdop.isValid() && gps.hdop.age() < 5000 &&
+         gps.hdop.hdop() <= 5.0;
+}
+
+bool wardriveClockReady() {
+  const time_t now = time(nullptr);
+  return gpsDateTimeFreshAndSane() ||
+         (now > 1577836800 && int64_t(now) < 4102444800LL);
+}
+
 FleetLocation fleetLocalLocation() {
-  if (!gpsHasFix()) return FleetLocation();
+  if (!wardriveHasUsableFix()) return FleetLocation();
   const int16_t alt = gps.altitude.isValid() && gps.altitude.age() < 5000
                           ? static_cast<int16_t>(gps.altitude.meters()) : 0;
   return fleetLocation(static_cast<float>(gps.location.lat()),
@@ -239,7 +252,7 @@ String gpsCsvFields() {
   return out;
 }
 
-// Local calendar time for every log and WiGLE FirstSeen. GPS supplies absolute
+// Local calendar time for screens and non-WiGLE logs. GPS supplies absolute
 // time; the latest valid position chooses timezone and DST rules. Keep the last
 // zone during fix loss. Until both clock and zone are known, label uptime rather
 // than silently writing UTC as though it were local time.
@@ -260,6 +273,24 @@ String gpsTimestamp() {
     return String(buffer);
   }
   return String("uptime+") + String(millis());
+}
+
+// WiGLE FirstSeen is UTC. A fleet row can carry the worker's capture time so
+// radio retries do not make a sighting appear to have happened later.
+String wigleTimestampUtcAt(time_t epoch) {
+  if (int64_t(epoch) <= 1577836800 || int64_t(epoch) >= 4102444800LL)
+    return String();
+  struct tm utc = {};
+  if (!gmtime_r(&epoch, &utc)) return String();
+  char buffer[32];
+  strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &utc);
+  return String(buffer);
+}
+
+// The displayed clock and other logs retain the GPS-selected local timezone;
+// CSV rows never receive an uptime placeholder.
+String wigleTimestampUtc() {
+  return wardriveClockReady() ? wigleTimestampUtcAt(gpsTimestampEpoch()) : String();
 }
 
 String gpsTimezoneLabel() {
@@ -318,9 +349,10 @@ String wardriveRecordingLabel() {
   if (state == 0) return "NO SD RECORDING";
   if (!(wardriveActive || linkWardriveActive)) return "STOPPED";
   if (state == 4) return "RELAY TO COORDINATOR";
-  if (fleetActive && fleetCoordinator && !gpsHasFix())
+  if (fleetActive && fleetCoordinator && !wardriveHasUsableFix())
     return "WAITING FOR COORDINATOR GPS";
-  if (!gpsHasFix() && !fleetActive) return "WAITING FOR GPS";
+  if (!wardriveClockReady()) return "WAITING FOR UTC TIME";
+  if (!wardriveHasUsableFix() && !fleetActive) return "WAITING FOR GPS QUALITY";
   return wardriveStats.rows ? "RECORDING" : "WAITING FOR SIGHTINGS";
 }
 
@@ -394,27 +426,27 @@ const char* wigleAuth(wifi_auth_mode_t auth) {
   }
 }
 
-static inline uint32_t macHash1(const uint8_t* mac) {
+static inline uint32_t macHash1(const uint8_t* mac, bool isBle) {
   uint32_t h = 2166136261u;
   for (int i = 0; i < 6; ++i) {
     h = (h ^ mac[i]) * 16777619u;
   }
-  return h;
+  return (h ^ uint32_t(isBle)) * 16777619u;
 }
 
-static inline uint32_t macHash2(const uint8_t* mac) {
+static inline uint32_t macHash2(const uint8_t* mac, bool isBle) {
   uint32_t h = 0x811c9dc5u;
   for (int i = 0; i < 6; ++i) {
     h = (h * 33) ^ mac[i];
   }
-  return h;
+  return (h * 33) ^ uint32_t(isBle);
 }
 
 constexpr size_t kWardriveBloomBits = kWardriveBloomFilterBytes * 8;
 
-bool wardriveMacSeen(const uint8_t* mac) {
-  const uint32_t h1 = macHash1(mac);
-  const uint32_t h2 = macHash2(mac);
+bool wardriveMacSeen(const uint8_t* mac, bool isBle) {
+  const uint32_t h1 = macHash1(mac, isBle);
+  const uint32_t h2 = macHash2(mac, isBle);
   const uint32_t b1 = h1 % kWardriveBloomBits;
   const uint32_t b2 = (h1 + h2) % kWardriveBloomBits;
   const uint32_t b3 = (h1 + 2 * h2) % kWardriveBloomBits;
@@ -426,13 +458,14 @@ bool wardriveMacSeen(const uint8_t* mac) {
   // A Bloom hit can be a collision, particularly in long sessions. Confirm
   // against the already allocated exact-MAC table before dropping a sighting.
   for (int i = 0; i < wardriveMacCount; ++i)
-    if (memcmp(wardriveMacs[i], mac, 6) == 0) return true;
+    if (memcmp(wardriveMacs[i], mac, 6) == 0 &&
+        bool(wardriveMacTypes[i >> 3] & (1U << (i & 7))) == isBle) return true;
   return false;
 }
 
-void wardriveAddMac(const uint8_t* mac) {
-  const uint32_t h1 = macHash1(mac);
-  const uint32_t h2 = macHash2(mac);
+void wardriveAddMac(const uint8_t* mac, bool isBle) {
+  const uint32_t h1 = macHash1(mac, isBle);
+  const uint32_t h2 = macHash2(mac, isBle);
   const uint32_t b1 = h1 % kWardriveBloomBits;
   const uint32_t b2 = (h1 + h2) % kWardriveBloomBits;
   const uint32_t b3 = (h1 + 2 * h2) % kWardriveBloomBits;
@@ -441,18 +474,23 @@ void wardriveAddMac(const uint8_t* mac) {
   wardriveBloom[b2 >> 3] |= (1 << (b2 & 7));
   wardriveBloom[b3 >> 3] |= (1 << (b3 & 7));
   wardriveBloom[b4 >> 3] |= (1 << (b4 & 7));
+  int slot = wardriveMacCount;
   if (wardriveMacCount < kMaxWardriveMacs) {
-    memcpy(wardriveMacs[wardriveMacCount++], mac, 6);
+    ++wardriveMacCount;
   } else {
     // Keep recently added MACs exact. An evicted MAC may be logged again, but a
     // new MAC is never silently rejected because the Bloom filter filled up.
-    memcpy(wardriveMacs[wardriveMacCursor], mac, 6);
+    slot = wardriveMacCursor;
     wardriveMacCursor = (wardriveMacCursor + 1) % kMaxWardriveMacs;
   }
+  memcpy(wardriveMacs[slot], mac, 6);
+  if (isBle) wardriveMacTypes[slot >> 3] |= 1U << (slot & 7);
+  else wardriveMacTypes[slot >> 3] &= ~(1U << (slot & 7));
 }
 
 void wardriveResetDedup() {
   memset(wardriveBloom, 0, sizeof(wardriveBloom));
+  memset(wardriveMacTypes, 0, sizeof(wardriveMacTypes));
   wardriveMacCount = 0;
   wardriveMacCursor = 0;
 }
@@ -524,7 +562,12 @@ void flushWardriveCsv() {
   if (wardriveCsvReady && g_wardriveFile &&
       wardriveStats.rows != wardriveStats.flushedRows) {
     g_wardriveFile.flush();
-    if (g_wardriveFile.getWriteError()) { wardriveStats.writeError = true; wardriveCsvReady = false; }
+    if (g_wardriveFile.getWriteError() ||
+        g_wardriveFile.size() != wardriveStats.bytes) {
+      wardriveStats.writeError = true;
+      wardriveCsvReady = false;
+      sdReady = false;
+    }
     else {
       wardriveStats.flushedRows = wardriveStats.rows;
       wardriveStats.lastFlushMs = millis();
@@ -549,7 +592,7 @@ int wigleFrequencyMhz(int channel) {
 // Shared tail of a WiGLE row (timestamp, channel/frequency, RSSI, GPS, type).
 void appendWigleTail(File& file, int channel, int rssi, const char* type) {
   const FleetLocation fix = fleetLocalLocation();
-  file.print(gpsTimestamp());
+  file.print(wigleTimestampUtc());
   file.print(',');
   file.print(channel);
   file.print(',');
@@ -563,7 +606,7 @@ void appendWigleTail(File& file, int channel, int rssi, const char* type) {
   file.print(',');
   if (fix.valid) file.print(fix.alt);
   file.print(',');
-  if (gpsHasFix() && gps.hdop.isValid() && gps.hdop.age() < 5000)
+  if (wardriveHasUsableFix())
     file.print(String(gps.hdop.hdop() * 5.0, 1));
   file.print(",,0,");
   file.println(type);
@@ -576,10 +619,9 @@ String wardriveWigleTail(int channel, int rssi, const char* type) {
   const String lat = fix.valid ? String(fix.lat, 6) : String();
   const String lon = fix.valid ? String(fix.lon, 6) : String();
   const String alt = fix.valid ? String(fix.alt) : String();
-  const String accuracy = gpsHasFix() && gps.hdop.isValid() &&
-                                  gps.hdop.age() < 5000
+  const String accuracy = wardriveHasUsableFix()
                               ? String(gps.hdop.hdop() * 5.0, 1) : String();
-  return gpsTimestamp() + "," + String(channel) + "," +
+  return wigleTimestampUtc() + "," + String(channel) + "," +
          String(wigleFrequencyMhz(channel)) + "," + String(rssi) + "," +
          lat + "," + lon + "," + alt + "," + accuracy + ",,0," + type;
 }
@@ -587,37 +629,65 @@ String wardriveWigleTail(int channel, int rssi, const char* type) {
 // Persist a wardrive row to SD via persistent open file handle, and (on the
 // headless bridge) push it to the phone so the app can build/download the WiGLE
 // CSV even with no SD.
-static void wardriveEmitRow(const char* line, size_t len) {
-#ifdef AWOK_HEADLESS
-  if (g_bridgePhoneConnected)
-    bridgeNotifyResult(kSourceWardrive,
-                       reinterpret_cast<const uint8_t*>(line),
-                       len);
-#endif
-  if (!wardriveCsvReady || !g_wardriveFile) return;
-  const size_t written = g_wardriveFile.println(line);
-  if (written != len + 2 || g_wardriveFile.getWriteError()) {
-    wardriveStats.writeError = true;
-    Serial.println("[wardrive] SD row write failed; recording stopped");
-    closeWardriveCsv();
-    return;
+static bool wardriveEmitRow(const char* line, size_t len, bool durable = false) {
+  bool saved = false;
+  if (wardriveCsvReady && g_wardriveFile) {
+    const size_t written = g_wardriveFile.println(line);
+    bool failed = written != len + 2 || g_wardriveFile.getWriteError();
+    // Fleet ACKs release the worker's only copy, so flush before accepting it.
+    if (!failed && durable) {
+      g_wardriveFile.flush();
+      failed = g_wardriveFile.getWriteError() ||
+               g_wardriveFile.size() != wardriveStats.bytes + written;
+    }
+    if (failed) {
+      wardriveStats.writeError = true;
+      wardriveCsvReady = false;
+      sdReady = false;
+      Serial.println("[wardrive] SD row write failed; recording stopped");
+      closeWardriveCsv();
+    } else {
+      ++wardriveStats.rows;
+      wardriveStats.bytes += written;
+      if (durable) {
+        wardriveStats.flushedRows = wardriveStats.rows;
+        wardriveStats.lastFlushMs = millis();
+        wardriveStats.didFlush = true;
+      }
+      saved = true;
+    }
   }
-  ++wardriveStats.rows;
-  wardriveStats.bytes += written;
+  bool streamed = false;
+#ifdef AWOK_HEADLESS
+  if (g_bridgePhoneConnected && len <= 240 && (!durable || saved))
+    streamed = bridgeNotifyResult(kSourceWardrive,
+                                  reinterpret_cast<const uint8_t*>(line), len);
+#endif
+  return saved || (!durable && streamed);
 }
 
-static void wardriveEmitRow(const String& line) {
-  wardriveEmitRow(line.c_str(), line.length());
+static bool wardriveEmitRow(const String& line) {
+  return wardriveEmitRow(line.c_str(), line.length());
 }
 
 // Coordinator: use a worker's own fix if present; otherwise stamp the row with
 // the coordinator's fresh GPS location. Without either fix, leave the worker's
 // row unacknowledged so it is retried rather than writing blank coordinates.
 bool wardriveEmitPeerRow(const FleetWardriveRow& r) {
-  if (wardriveMacSeen(r.id)) return true;
+  if (!wardriveCsvReady || !g_wardriveFile || wardriveStats.writeError) return false;
+  if (wardriveMacSeen(r.id, r.isBle != 0)) {
+    // A local row may be in the same SD buffer. A duplicate worker row may be
+    // ACKed only after that copy has actually reached the card.
+    flushWardriveCsv();
+    return wardriveCsvReady && wardriveStats.flushedRows == wardriveStats.rows;
+  }
   const FleetLocation observed = fleetLocation(r.lat, r.lon, r.alt);
-  const FleetLocation fix = fleetChooseLocation(observed, fleetLocalLocation());
+  const String observedTs = wigleTimestampUtcAt(r.observedUtc);
+  const bool useWorkerFix = observed.valid && observedTs.length();
+  const FleetLocation fix = useWorkerFix ? observed : fleetLocalLocation();
   if (!fix.valid) return false;
+  const String ts = useWorkerFix ? observedTs : wigleTimestampUtc();
+  if (!ts.length()) return false;
   char lat[20] = "", lon[20] = "", alt[16] = "";
   if (fix.valid) {
     snprintf(lat, sizeof(lat), "%.6f", fix.lat);
@@ -628,7 +698,6 @@ bool wardriveEmitPeerRow(const FleetWardriveRow& r) {
   const char* authStr = r.isBle ? "[BLE]" : wigleAuth((wifi_auth_mode_t)r.auth);
   const char* typeStr = r.isBle ? "BLE" : "WIFI";
   String escapedName = csvField(String(r.name));
-  String ts = gpsTimestamp();
   int n = snprintf(line, sizeof(line),
                    "%02X:%02X:%02X:%02X:%02X:%02X,%s,%s,%s,%u,%d,%d,%s,%s,%s,,,0,%s",
                    r.id[0], r.id[1], r.id[2], r.id[3], r.id[4], r.id[5],
@@ -636,33 +705,35 @@ bool wardriveEmitPeerRow(const FleetWardriveRow& r) {
                    (unsigned)r.channel, wigleFrequencyMhz(r.channel), (int)r.rssi,
                    lat, lon, alt, typeStr);
   if (n > 0 && static_cast<size_t>(n) < sizeof(line)) {
-    wardriveEmitRow(line, static_cast<size_t>(n));
+    if (!wardriveEmitRow(line, static_cast<size_t>(n), true)) return false;
   } else {
     return false;
   }
-  wardriveAddMac(r.id);
+  wardriveAddMac(r.id, r.isBle != 0);
   if (r.isBle) ++wardriveBleCount; else ++wardriveNetworks;
   return true;
 }
 
-void appendWardriveRow(const String& bssid, const String& ssid,
+bool appendWardriveRow(const String& bssid, const String& ssid,
                        wifi_auth_mode_t auth, int channel, int rssi) {
-  if (!gpsHasFix()) return;
-  wardriveEmitRow(bssid + "," + csvField(ssid) + "," + wigleAuth(auth) + "," +
-                  wardriveWigleTail(channel, rssi, "WIFI"));
+  if (!wardriveHasUsableFix() || !wardriveClockReady()) return false;
+  return wardriveEmitRow(bssid + "," + csvField(ssid) + "," + wigleAuth(auth) + "," +
+                         wardriveWigleTail(channel, rssi, "WIFI"));
 }
 
-void appendWardriveBleRow(const String& address, const String& name, int rssi) {
-  if (!gpsHasFix()) return;
-  wardriveEmitRow(address + "," + csvField(name) + ",[BLE]," +
-                  wardriveWigleTail(0, rssi, "BLE"));
+bool appendWardriveBleRow(const String& address, const String& name, int rssi) {
+  if (!wardriveHasUsableFix() || !wardriveClockReady()) return false;
+  return wardriveEmitRow(address + "," + csvField(name) + ",[BLE]," +
+                         wardriveWigleTail(0, rssi, "BLE"));
 }
 
 // NimBLE scan callback (runs in the BLE task). Enqueues a POD BleHit for the
 // wardrive loop; no SD or String heap churn happens here.
+static std::atomic<uint32_t> wardriveBleRawHits{0};
 class WardriveBleCallbacks : public NimBLEScanCallbacks {
  public:
   void onResult(const NimBLEAdvertisedDevice* device) override {
+    wardriveBleRawHits.fetch_add(1, std::memory_order_relaxed);
     const int next = (bleHitHead + 1) % kBleHitQueueSlots;
     if (next == bleHitTail) {
       wardriveBleQueueDrops.fetch_add(1, std::memory_order_relaxed);
@@ -890,7 +961,13 @@ void drawWardriveDashboardBody(const String& context) {
   display.dashboardLine(6, line, statusColor);
   snprintf(line, sizeof(line), wardriveStats.didFlush ? "Flushed %lus ago" : "No flush yet", (unsigned long)flushAge);
   const uint32_t bleDrops = wardriveBleQueueDrops.load(std::memory_order_relaxed);
-  if ((wardriveActive || linkWardriveActive) && (wardriveWifiScanRestarts || bleDrops)) {
+  if (wardriveActive && wardriveSched.bleInitFailed) {
+    display.dashboardLine(7, "BLE unavailable; Wi-Fi only", kWarn);
+  } else if (wardriveActive && wardriveSched.bleStartFailures) {
+    snprintf(line, sizeof(line), "BLE start retries %u",
+             static_cast<unsigned>(wardriveSched.bleStartFailures));
+    display.dashboardLine(7, line, kWarn);
+  } else if ((wardriveActive || linkWardriveActive) && (wardriveWifiScanRestarts || bleDrops)) {
     snprintf(line, sizeof(line), "Retry %lu Drop %lu",
              (unsigned long)wardriveWifiScanRestarts, (unsigned long)bleDrops);
     display.dashboardLine(7, line, kWarn);
@@ -932,10 +1009,17 @@ void drawWardriveDashboardBody(const String& context) {
   display.print(storage == 4 ? "Worker: no local CSV" : clipped(wardriveCsvName(), 35));
   const uint32_t bleDrops = wardriveBleQueueDrops.load(std::memory_order_relaxed);
   const bool captureWarning = (wardriveActive || linkWardriveActive) &&
-                              (wardriveWifiScanRestarts || bleDrops);
+                              (wardriveWifiScanRestarts || bleDrops ||
+                               (wardriveActive && (wardriveSched.bleInitFailed ||
+                                                  wardriveSched.bleStartFailures)));
   display.setTextColor(captureWarning ? kWarn : kMuted, kBackground);
   display.setCursor(scaleX(6), scaleY(266));
-  if (captureWarning)
+  if (wardriveActive && wardriveSched.bleInitFailed)
+    display.print("BLE unavailable; Wi-Fi only");
+  else if (wardriveActive && wardriveSched.bleStartFailures)
+    display.printf("BLE scan start retries %u",
+                   static_cast<unsigned>(wardriveSched.bleStartFailures));
+  else if (captureWarning)
     display.printf("Wi-Fi retries %lu | BLE drops %lu",
                    (unsigned long)wardriveWifiScanRestarts, (unsigned long)bleDrops);
   else display.print(clipped(context, 37));
@@ -945,21 +1029,32 @@ void drawWardriveDashboardBody(const String& context) {
 void drawWardrive() {
   currentView = View::kWardrive;
   display.fillScreen(kBackground);
-  drawHeader("WARDRIVE", radiosCoexist ? "Wi-Fi + BLE session" : "Wi-Fi session");
-  const String phase = radiosCoexist ? (wardriveSched.phase == RadioPhase::kBle ? "BLE window" : "Wi-Fi window") : "Wi-Fi only";
+  drawHeader("WARDRIVE", !wardriveActive ? "Stopped | ready to restart" :
+                       wardriveSched.bleInitFailed ? "BLE unavailable" :
+                       radiosCoexist ? "Wi-Fi + BLE session" : "Wi-Fi session");
+  const String phase = !wardriveActive ? "Last run" :
+      wardriveSched.bleInitFailed ? "BLE unavailable" :
+      !radiosCoexist ? "Wi-Fi only" :
+      wardriveSched.phase == RadioPhase::kWifi ? "Wi-Fi window" :
+      wardriveSched.bleScanning ? "BLE window" : "BLE retry";
   drawWardriveDashboardBody(phase + " | scans " + String(wardriveScans));
-  drawFooter("Stop", "Home");
+  drawFooter(wardriveActive ? "Stop" : "Start", "Home");
 }
 
 // Wi-Fi window hooks for the dual-radio scheduler: kick an async passive AP
-// scan, and tear the scan down before Wi-Fi is released for the BLE window.
+// scan, and stop any in-flight hardware scan before the BLE window.
 static void wardriveEnterWifi() {
   WiFi.disconnect(false, false);
   esp_wifi_set_channel(kLinkChannel, WIFI_SECOND_CHAN_NONE);
   linkBroadcastStatus();
   WiFi.scanNetworks(true, true, false, 120);
 }
-static void wardriveExitWifi() { WiFi.scanDelete(); }
+static void wardriveExitWifi() {
+  // Arduino's scanDelete only clears its bookkeeping; it does not stop the
+  // IDF's radio scan if the Wi-Fi safety timeout ends mid-sweep.
+  esp_wifi_scan_stop();
+  WiFi.scanDelete();
+}
 
 void startWardrive() {
   if (!stopActiveTools()) return;  // release the previous tool before both radios
@@ -968,6 +1063,7 @@ void startWardrive() {
   wardriveScans = 0;
   wardriveWifiScanRestarts = 0;
   wardriveBleQueueDrops.store(0, std::memory_order_relaxed);
+  wardriveBleRawHits.store(0, std::memory_order_relaxed);
   wardriveResetDedup();
   bleHitHead = 0;
   bleHitTail = 0;
@@ -982,10 +1078,9 @@ void startWardrive() {
   wardriveSched.enterWifi = wardriveEnterWifi;
   wardriveSched.exitWifi = wardriveExitWifi;
   wardriveSched.bleCallbacks = &wardriveBleCallbacks;  // passive scan
-  // Wi-Fi window ends when the scan completes; cap high so a slow dual-band
-  // sweep is never cut off mid-scan (which would log zero APs).
-  // Long Wi-Fi dwell (many scan passes) between short BLE windows gives Wi-Fi
-  // most airtime. Both controllers stay initialized throughout the session.
+  // One complete dual-band Wi-Fi sweep hands off to BLE. The 30-second cap
+  // releases a stalled scan so BLE still gets a turn; a Wi-Fi-only fallback
+  // keeps sweeping. Both controllers stay initialized throughout the session.
   wardriveSched.wifiWindowMs = 30000;
   wardriveSched.bleWindowMs = 8000;
   if (!radioSchedulerBegin(wardriveSched)) {
@@ -998,7 +1093,8 @@ void startWardrive() {
                      : "[wardrive] started (Wi-Fi only)");
   wardriveActive = true;
   drawWardrive();
-  esp_wifi_set_channel(kLinkChannel, WIFI_SECOND_CHAN_NONE);
+  // The initial Wi-Fi scan is already running. Retuning here can disrupt it;
+  // its entry hook homed to the link channel before starting that sweep.
   linkBroadcastStatus();
 }
 
@@ -1013,9 +1109,10 @@ void stopWardrive() {
   radioSchedulerEnd(wardriveSched);
   esp_wifi_set_channel(kLinkChannel, WIFI_SECOND_CHAN_NONE);
   linkBroadcastStatus();
-  Serial.printf("[wardrive] stopped; %lu Wi-Fi, %lu BLE\n",
+  Serial.printf("[wardrive] stopped; %lu Wi-Fi rows, %lu BLE rows, %lu raw BLE hits\n",
                 static_cast<unsigned long>(wardriveNetworks),
-                static_cast<unsigned long>(wardriveBleCount));
+                static_cast<unsigned long>(wardriveBleCount),
+                static_cast<unsigned long>(wardriveBleRawHits.load(std::memory_order_relaxed)));
 }
 
 void updateWardrive() {
@@ -1027,20 +1124,19 @@ void updateWardrive() {
   while (bleHitTail != bleHitHead) {
     const BleHit& hit = bleHitQueue[bleHitTail];
     uint8_t mac[6];
-    if (gpsHasFix() && parseBssid(String(hit.addr), mac) &&
-        !wardriveMacSeen(mac)) {
-      wardriveAddMac(mac);
-      appendWardriveBleRow(String(hit.addr), String(hit.name), hit.rssi);
-      ++wardriveBleCount;
+    if (wardriveHasUsableFix() && wardriveClockReady() &&
+        parseBssid(String(hit.addr), mac) && !wardriveMacSeen(mac, true)) {
+      if (appendWardriveBleRow(String(hit.addr), String(hit.name), hit.rssi)) {
+        wardriveAddMac(mac, true);
+        ++wardriveBleCount;
+      }
     }
     bleHitTail = (bleHitTail + 1) % kBleHitQueueSlots;
   }
 
-  // Service the Wi-Fi AP scan only during the Wi-Fi window and only until it
-  // completes; the scheduler then ends the window (a dual-band scan can take
-  // longer than a fixed slice, so ending on completion is what actually lets
-  // APs get logged). Wi-Fi is torn down during BLE windows, so scanComplete()
-  // must not be polled then.
+  // Service the Wi-Fi AP scan only during the Wi-Fi window. Once one complete
+  // sweep is logged, hand off to BLE; a Wi-Fi-only fallback keeps scanning.
+  // Do not poll scanComplete() during BLE windows.
   if (wardriveSched.phase == RadioPhase::kWifi && !wardriveSched.wifiScanDone) {
     const int result = WiFi.scanComplete();
     if (result == WIFI_SCAN_RUNNING) {
@@ -1049,21 +1145,24 @@ void updateWardrive() {
       for (int i = 0; i < result; ++i) {
         uint8_t* bssid = WiFi.BSSID(i);
         if (!bssid) continue;
-        if (gpsHasFix() && !wardriveMacSeen(bssid)) {
-          wardriveAddMac(bssid);
-          appendWardriveRow(WiFi.BSSIDstr(i), WiFi.SSID(i),
-                            WiFi.encryptionType(i), WiFi.channel(i),
-                            WiFi.RSSI(i));
-          ++wardriveNetworks;
+        if (wardriveHasUsableFix() && wardriveClockReady() &&
+            !wardriveMacSeen(bssid, false)) {
+          if (appendWardriveRow(WiFi.BSSIDstr(i), WiFi.SSID(i),
+                                WiFi.encryptionType(i), WiFi.channel(i),
+                                WiFi.RSSI(i))) {
+            wardriveAddMac(bssid, false);
+            ++wardriveNetworks;
+          }
         }
       }
       WiFi.scanDelete();
       ++wardriveScans;
-      // Between scan passes, briefly home to the rendezvous channel so the
-      // screen chip delivers live AP & BLE counts to the bridge/phone.
+      // After a completed sweep, briefly home to the rendezvous channel so
+      // the screen chip delivers live AP & BLE counts to the bridge/phone.
       esp_wifi_set_channel(kLinkChannel, WIFI_SECOND_CHAN_NONE);
       linkBroadcastStatus();
-      WiFi.scanNetworks(true, true, false, 120);
+      if (wardriveSched.bleAvailable) wardriveSched.wifiScanDone = true;
+      else WiFi.scanNetworks(true, true, false, 120);
     } else {
       // not started / failed: kick off a scan
       ++wardriveWifiScanRestarts;

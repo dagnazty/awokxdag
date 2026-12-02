@@ -344,7 +344,7 @@ void drawSpectrogramMini() {
   Adafruit_GFX* g = display.directCanvas();
   if (!g) return;
 
-  const int W = 128;
+  const int W = MiniPixels::width;
   const int total = specTotalChannels();
   const int base = specBandBase();
   const int curIdx = specChannelToIndex(specCurrentChannel);

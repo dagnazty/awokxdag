@@ -15,7 +15,8 @@
     !defined(AWOK_DUAL_ESP32_TOUCH_BRIDGE_V3) && \
     !defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V1) && \
     !defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V2) && \
-    !defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V3) && !defined(AWOK_CARDPUTER_V11)
+    !defined(AWOK_DUAL_ESP32_MINI_BRIDGE_V3) && \
+    !defined(AWOK_CARDPUTER_V11) && !defined(AWOK_CARDPUTER_ADV)
 //#define AWOK_DUAL_C5_TOUCH
 //#define PANCAKE_C5
 //#define AWOK_NM_CYD_C5
@@ -144,6 +145,7 @@ bool bleIntelActive = false;       // BLE ecosystem intel & continuity decoder (
 bool spectrogramActive = false;    // RF spectrogram & waterfall analyzer (spectrogram.ino)
 bool wifi6IntelActive = false;      // 802.11ax OFDMA & BSS Color intel (wifi6intel.ino)
 bool deauthForensicsActive = false; // targeted deauth & disassoc forensics (deauthforensics.ino)
+bool apDoppelgangerActive = false;  // focused passive AP identity watch (apdoppelganger.ino)
 // SD export status for the new recon tabs (read by input.ino, which is
 // concatenated before those tabs, so the flags must live in the main sketch).
 bool lastAuditCsvOk = false;
@@ -269,6 +271,7 @@ String g_wardriveCsvPath;  // this run's CSV file (a new one is made each start)
 File g_wardriveFile;       // persistent open file handle during wardrive
 uint8_t wardriveBloom[kWardriveBloomFilterBytes] = {0};  // fast negative check
 uint8_t wardriveMacs[kMaxWardriveMacs][6];  // exact recently added MACs
+uint8_t wardriveMacTypes[(kMaxWardriveMacs + 7) / 8] = {0};  // BLE bit per exact slot
 int wardriveMacCount = 0;
 int wardriveMacCursor = 0;
 uint32_t wardriveBleCount = 0;
@@ -314,6 +317,8 @@ bool fleetListening = false;       // armed to auto-join a fleet invite
 bool fleetCoordinator = false;     // this node coordinates + aggregates
 uint8_t fleetCoordinatorMac[6] = {0}; // authority pinned by explicit Start/Join
 uint32_t fleetSessionId = 0;
+uint32_t fleetDriveEpoch = 0;    // current Go/Stop generation within a fleet session
+uint32_t fleetSenderRunId = 0;   // worker incarnation within that session
 uint16_t fleetCode = 0;            // short join code
 FleetMember fleetMembers[kFleetMaxNodes];
 int fleetMemberCount = 0;
@@ -323,6 +328,7 @@ int fleetBleNodeIndex = -1;        // roster index that scans BLE (-1 = none)
 int fleetSinkIndex = -1;          // roster index that owns the SD CSV (-1 = none)
 uint32_t fleetRowSeq = 0;         // my outbound row sequence (worker)
 uint32_t fleetAckedSeq = 0;       // coordinator ack of my rows (worker)
+uint32_t fleetRowQueueDrops = 0;  // sightings skipped because the worker ring was full
 bool fleetWardriveOn = false;     // coordinator intent: fleet wardrive running
 bool fleetBleScanRunning = false; // this node is the fleet's BLE scanner
 bool fleetMenuOpen = false;       // Link screen is showing the fleet menu
@@ -426,7 +432,7 @@ String bytesToHex(const std::string& data, size_t maximumBytes) {
 }
 
 bool initializeSdCard() {
-#ifndef AWOK_CARDPUTER_V11
+#ifndef AWOK_CARDPUTER
   digitalWrite(AwokPins::kDisplayCs, HIGH);
   if (AwokPins::kTouchCs >= 0) digitalWrite(AwokPins::kTouchCs, HIGH);
 #endif
@@ -761,6 +767,8 @@ void drawButton(int x, int y, int w, int h, const String& label,
 void drawHeader(const String& title, const String& detail) {
 #ifdef AWOK_MINI_DISPLAY
   display.header(title.c_str(), detail.c_str());
+  display.version(kVersion);
+  display.gps(gpsHasFix() ? 2 : (gpsCharsProcessed() > 10 ? 1 : 0));
   return;
 #endif
   display.fillRect(0, 0, kScreenWidth, kHeaderHeight, kPanel);
@@ -1829,6 +1837,7 @@ const ReconMenuItem kReconItems[] = {
     {"Hidden SSID", "Reveal hidden network names", 0},
     {"Security Audit", "Rank AP encryption posture", 0},
     {"Wi-Fi 6 Intel", "802.11ax HE capability decode", 0},
+    {"AP Doppelganger", "Compare selected AP beacon clock", 0},
     {"BLE Scan", "Discover BLE advertisers", 1},
     {"BLE Trackers", "Flag AirTags / Tile / SmartTag", 1},
     {"BLE Intel", "Decode vendor BLE payloads", 1},
@@ -1927,6 +1936,10 @@ void launchReconItem(int index) {
     startTopologyMap();
   } else if (label == "Wi-Fi 6 Intel") {
     startWifi6Intel();
+  } else if (label == "AP Doppelganger") {
+    if (selectedWifi.bssid.length() && selectedWifi.channel > 0)
+      startApDoppelganger();
+    else startWifiScanContinuous();
   } else if (label == "Saved") {
     drawSavedNetworks();
   }
@@ -2317,20 +2330,13 @@ static void radioEnterWifiPhase(RadioScheduler& s) {
   if (s.enterWifi) s.enterWifi();
 }
 
-// Bring BLE up (Wi-Fi already torn down) and start the view's scan. Returns
-// false if BLE init or scan-enable fails, leaving BLE released.
-// Enter a dual-radio view. Both radios come up RESIDENT and stay up for the
-// whole session -- only the SCANS alternate. Nothing is deinit-ed per cycle, so
-// the ESP32-C5 BLE controller's ~0.4 KB/cycle init/deinit leak never happens and
-// BLE runs the entire session (the ESP32-Marauder model). The shrunk result
-// tables (kResultCapacity) leave enough DMA for both to coexist (~28 KB free
-// with Wi-Fi + BLE both resident, measured).
+// Enter a dual-radio view. Keep both controllers resident and alternate only
+// their scans. The ESP32 and ESP32-S3 cores support Wi-Fi STA/BLE coexistence
+// too; let the actual controller allocation decide whether each board has
+// enough memory, then fall back to Wi-Fi-only if it does not.
 bool radioSchedulerBegin(RadioScheduler& s) {
-#if defined(AWOK_CLASSIC_ESP32)
-  s.bleAvailable = false;
-#else
   s.bleAvailable = true;
-#endif
+  s.bleInitFailed = false;
   if (!ensureWifiStation(false)) {
     showRadioError("Wi-Fi initialization failed");
     return false;
@@ -2338,12 +2344,40 @@ bool radioSchedulerBegin(RadioScheduler& s) {
   if (s.bleAvailable) {
     // Bring BLE up ALONGSIDE Wi-Fi (needsWifi=true -> no Wi-Fi teardown) and keep
     // it resident. If the pool somehow can't seat both, fall back to Wi-Fi-only.
+    Serial.println("[radio] trying Wi-Fi + BLE coexistence");
     if (ensureBleReady(true)) {
       NimBLEScan* scan = NimBLEDevice::getScan();
-      configureBleScan(scan, s.bleCallbacks, s.bleActiveScan, s.bleInterval,
-                       s.bleWindow, 0);
+      if (scan) {
+        configureBleScan(scan, s.bleCallbacks, s.bleActiveScan, s.bleInterval,
+                         s.bleWindow, 0);
+#ifdef AWOK_CLASSIC_ESP32
+        // Unlike the PSRAM-backed C5 profiles, classic ESP32 and Cardputer
+        // keep their result tables in internal RAM. Leave room for a Wi-Fi
+        // sweep, BLE callbacks, and CSV writes after both stacks initialize.
+        constexpr size_t kMinCoexistFree = 24 * 1024;
+        constexpr size_t kMinCoexistLargest = 8 * 1024;
+        const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        const size_t free = heap_caps_get_free_size(caps);
+        const size_t largest = heap_caps_get_largest_free_block(caps);
+        if (free < kMinCoexistFree || largest < kMinCoexistLargest) {
+          Serial.printf("[radio] BLE coexistence memory low (free=%u largest=%u); Wi-Fi-only this session\n",
+                        static_cast<unsigned>(free), static_cast<unsigned>(largest));
+          releaseBleMemory();
+          s.bleAvailable = false;
+          s.bleInitFailed = true;
+        }
+#endif
+      } else {
+        // BLE initialized but could not allocate its scanner. Release its
+        // scan resources before the Wi-Fi fallback (headless keeps its server).
+        releaseBleMemory();
+        s.bleAvailable = false;
+        s.bleInitFailed = true;
+        Serial.println("[radio] BLE scanner unavailable; Wi-Fi-only this session");
+      }
     } else {
       s.bleAvailable = false;
+      s.bleInitFailed = true;
       Serial.println("[radio] BLE could not coexist; Wi-Fi-only this session");
     }
   }
@@ -2351,6 +2385,22 @@ bool radioSchedulerBegin(RadioScheduler& s) {
   s.active = true;
   radioEnterWifiPhase(s);  // Wi-Fi scans first; BLE controller resident, idle
   return true;
+}
+
+// Start or retry a BLE window. NimBLE can temporarily reject a scan while its
+// host is settling or a connection is in progress; retry without tearing down
+// either radio or reporting that a failed scan is collecting advertisements.
+static void radioTryStartBleScan(RadioScheduler& s, NimBLEScan* scan,
+                                 uint32_t now) {
+  s.lastBleStartAttemptMs = now;
+  if (scan && scan->start(0, false, true)) {
+    s.bleScanning = true;
+    return;
+  }
+  s.bleScanning = false;
+  if (s.bleStartFailures < UINT16_MAX) ++s.bleStartFailures;
+  Serial.printf("[radio] BLE scan start failed (%u); retrying\n",
+                static_cast<unsigned>(s.bleStartFailures));
 }
 
 // Called every update pass; alternates which radio is SCANNING when the current
@@ -2366,14 +2416,25 @@ void radioSchedulerTick(RadioScheduler& s) {
     // Hand airtime to BLE: stop Wi-Fi capture, start the BLE scan. Wi-Fi STA
     // stays resident (idle).
     if (s.exitWifi) s.exitWifi();
-    if (scan) { scan->clearResults(); scan->start(0, false, true); }
+    if (scan) scan->clearResults();
     s.phase = RadioPhase::kBle;
     s.phaseStartMs = now;
-    Serial.println("[radio] scan -> BLE (both resident)");
+    radioTryStartBleScan(s, scan, now);
+    Serial.println(s.bleScanning ? "[radio] scan -> BLE (both resident)"
+                               : "[radio] BLE window waiting for scan retry");
   } else {
-    if (elapsed < s.bleWindowMs) return;
+    if (elapsed < s.bleWindowMs) {
+      if (s.bleScanning && (!scan || !scan->isScanning())) {
+        s.bleScanning = false;
+        Serial.println("[radio] BLE scan stopped unexpectedly; retrying");
+      }
+      if (!s.bleScanning && now - s.lastBleStartAttemptMs >= 1000)
+        radioTryStartBleScan(s, scan, now);
+      return;
+    }
     // Hand it back to Wi-Fi: stop the BLE scan (controller stays resident).
     if (scan) { scan->stop(); scan->clearResults(); }
+    s.bleScanning = false;
     radioEnterWifiPhase(s);
     Serial.println("[radio] scan -> Wi-Fi (both resident)");
   }
@@ -2634,7 +2695,7 @@ void initializeDisplayAndTouch() {
   bridgePanel.begin();
 #endif
 #elif defined(AWOK_MINI_DISPLAY)
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   if (!display.begin()) {
     while (true) delay(1000);
   }
@@ -2710,13 +2771,16 @@ void setup() {
   Serial.println();
   Serial.println("AxD starting");
   Serial.println(AwokPins::kBoardLabel);
+  const esp_reset_reason_t reset = esp_reset_reason();
+  Serial.printf("[firmware] AxD %s build=%s; reset=%s (%d)\n", kVersion,
+                kBuildId, resetReasonLabel(reset), static_cast<int>(reset));
   Serial.printf("[board] %s, %s, result capacity=%d\n", AwokPins::kChipLabel,
                 AwokPins::kDualBand ? "2.4/5 GHz" : "2.4 GHz", kResultCapacity);
   logMemory("boot");
   Serial.println(
       "Commands: w=Wi-Fi, c=channels, b=BLE, p=clients, k=packet mon, "
       "m=deauth watch, g=gps, n=link, u=GPS baud, r=raw NMEA, "
-      "s=saved, t=settings, d=SD retry, h=home");
+      "s=saved, t=settings, d=SD retry, i=USB health, h=home");
   initializeDisplayAndTouch();
   logMemory("after display init");
   loadDeviceSettings();
@@ -2759,7 +2823,7 @@ void setup() {
   initializeFirmwareAudit();
   recordFirmwareAudit(
       "system", "boot", "success",
-      "reset_reason=" + String(static_cast<int>(esp_reset_reason())) +
+      "reset_reason=" + String(static_cast<int>(reset)) +
           "; sd=" + (sdReady ? String("ready") : String("unavailable")));
   loadSavedNetworks();
   if (sdReady) lastSavedSdWriteOk = exportSavedNetworksToSd();
@@ -2780,7 +2844,11 @@ void setup() {
 
 void loop() {
 #if defined(AWOK_MINI_DISPLAY) || defined(AWOK_HEADLESS)
-  if (!resultTablesReady) { delay(50); return; }
+  if (!resultTablesReady) {
+    handleDeviceHealthSerial();
+    delay(50);
+    return;
+  }
 #endif
   updateGps();
   updateWardriveSessionStats();
@@ -2795,7 +2863,7 @@ void loop() {
   }
 #endif
 #ifdef AWOK_MINI_DISPLAY
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   M5Cardputer.update();
   handleCardputerEscape();
   handleCardputerTextInput();
@@ -2837,6 +2905,7 @@ void loop() {
   updateAuthFlood();
   updateAdvancedWatch();
   updateWifi6Intel();
+  updateApDoppelganger();
   updateDeauthForensics();
   updateLink();
 #ifdef AWOK_HEADLESS
