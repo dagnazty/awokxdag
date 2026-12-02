@@ -160,7 +160,13 @@ constexpr uint8_t kDeauthHopChannels[] = {
 constexpr int kDeauthHopChannelCount =
     static_cast<int>(sizeof(kDeauthHopChannels) / sizeof(kDeauthHopChannels[0]));
 constexpr int kMaxDeauthTargets = 8;
-constexpr char kVersion[] = "1.7.8";
+constexpr char kVersion[] = "1.7.9";
+#ifndef AWOK_BUILD_ID
+#define AWOK_BUILD_ID manual
+#endif
+#define AWOK_BUILD_ID_STRINGIFY(value) #value
+#define AWOK_BUILD_ID_STRING(value) AWOK_BUILD_ID_STRINGIFY(value)
+constexpr char kBuildId[] = AWOK_BUILD_ID_STRING(AWOK_BUILD_ID);
 constexpr char kAuthor[] = "dag nazty";
 constexpr uint32_t kHandshakeRedrawMs = 500;
 constexpr uint32_t kHandshakePulseMs = 2000;
@@ -554,7 +560,8 @@ enum class View {
   kBleIntel,
   kSpectrogram,
   kWifi6Intel,
-  kDeauthForensics
+  kDeauthForensics,
+  kApDoppelganger
 };
 
 // ---- Link Mode (ESP-NOW pairing of two AxD units) -----------------------
@@ -610,7 +617,7 @@ struct LinkQueueItem {
 constexpr uint32_t kFleetInviteIntervalMs = 400;   // coordinator invite cadence
 constexpr uint32_t kFleetRosterIntervalMs = 1000;  // coordinator roster cadence
 constexpr uint32_t kFleetMemberTimeoutMs = 15000;  // drop a silent member (15s resilience)
-// Per-worker outbound row ring. Each slot is a full FleetWardriveRow (~76 B).
+// Per-worker outbound row ring. Each slot is a full FleetWardriveRow (~88 B).
 // Deep enough to absorb multi-worker bursts without dropping rows over radio.
 constexpr int kFleetRowRingSlots = AwokPins::kDualBand ? 96 : 16;
 
@@ -619,6 +626,7 @@ constexpr int kFleetRowRingSlots = AwokPins::kDualBand ? 96 : 16;
 struct FleetMember {
   uint8_t mac[6] = {0};
   uint8_t caps = 0;
+  uint32_t senderRunId = 0;  // changes only when this member rejoins after reboot
   uint32_t lastSeenMs = 0;  // coordinator: last FleetJoin/row heard
   uint32_t rows = 0;        // rows contributed (coordinator view)
   uint32_t ackSeq = 0;      // highest row seq stored from this member
@@ -803,16 +811,20 @@ struct BleHit {
   char name[24];
 };
 
-// Time-multiplexed dual-radio scheduling. The C5 cannot keep Wi-Fi and the
-// BLE controller DMA-resident at once, so dual-radio views alternate windows;
-// each view fills a RadioScheduler and drives it from its update loop.
+// Time-multiplexed dual-radio scanning. The scheduler attempts to keep both
+// controllers resident on every Wi-Fi/BLE capable profile and alternates their
+// scans. A board without enough internal memory runs the view Wi-Fi-only.
 enum class RadioPhase : uint8_t { kWifi, kBle };
 
 struct RadioScheduler {
   bool active = false;
   bool bleAvailable = false;    // false => permanent Wi-Fi-only session
+  bool bleInitFailed = false;
+  bool bleScanning = false;
   RadioPhase phase = RadioPhase::kWifi;
   uint32_t phaseStartMs = 0;
+  uint32_t lastBleStartAttemptMs = 0;
+  uint16_t bleStartFailures = 0;
   uint32_t wifiWindowMs = 8000;   // Wi-Fi window length / safety cap
   uint32_t bleWindowMs = 6000;
   // Views that do a discrete Wi-Fi scan (wardrive) set this true when the scan
@@ -978,6 +990,9 @@ void drawButton(int x, int y, int w, int h, const String& label,
                 uint16_t outline = kAccent);
 void drawHeader(const String& title, const String& detail = "");
 void logMemory(const char* stage);
+const char* resetReasonLabel(esp_reset_reason_t reason);
+bool handleDeviceHealthSerial();
+const char* gpsReceptionLabel();
 void showRadioError(const char* message);
 void shutdownWifi();
 bool stopActiveTools();
@@ -1033,6 +1048,12 @@ void updateWifi6Intel();
 void drawWifi6Intel();
 bool exportWifi6IntelToSd();
 void wifi6ProcessHit(const Wifi6Hit& hit);
+
+void startApDoppelganger();
+void stopApDoppelganger();
+void updateApDoppelganger();
+void drawApDoppelganger();
+void resetApDoppelganger();
 
 extern int deauthForensicsPage;
 int deauthForensicsPageCount();

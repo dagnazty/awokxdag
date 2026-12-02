@@ -78,7 +78,7 @@ void deviceSettingsDefaults(DeviceSettingsRecord& out) {
 }
 
 void writeBacklightPercent(int percent) {
-#ifdef AWOK_CARDPUTER_V11
+#ifdef AWOK_CARDPUTER
   M5Cardputer.Display.setBrightness(constrain(percent, 0, 100) * 255 / 100);
   return;
 #endif

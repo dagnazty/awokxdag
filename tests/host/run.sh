@@ -29,3 +29,10 @@ trap 'rm -f "$fleet_test_bin" "$camera_test_bin" "$saved_wifi_test_bin"' EXIT
   -I../../AWOKxDAG \
   -o "$saved_wifi_test_bin" test_saved_wifi.cpp
 "$saved_wifi_test_bin"
+beacon_clock_test_bin="$(mktemp)"
+trap 'rm -f "$fleet_test_bin" "$camera_test_bin" "$saved_wifi_test_bin" "$beacon_clock_test_bin"' EXIT
+"$CXX" -std=c++17 -Wall -Wextra -Werror -O1 \
+  -fsanitize=address,undefined \
+  -I../../AWOKxDAG \
+  -o "$beacon_clock_test_bin" test_beacon_clock.cpp
+"$beacon_clock_test_bin"

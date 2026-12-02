@@ -7,7 +7,8 @@
 
 // ---- Link Mode / bridge ESP-NOW protocol -------------------------------
 constexpr uint32_t kLinkMagic = 0x41574B4C;   // "AWKL"
-constexpr uint8_t kLinkProtoVersion = 2;      // one value across all boards
+constexpr uint8_t kLinkProtoVersion = 2;      // base Link/bridge traffic
+constexpr uint8_t kFleetProtoVersion = 3;     // drive-generation aware fleet frames
 constexpr uint8_t kLinkChannel = 1;           // rendezvous + pairing channel
 constexpr int kLinkPacketQueueSlots = 16;
 constexpr uint8_t kLinkBroadcastAddr[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -66,8 +67,8 @@ struct LinkPacket {
   uint16_t code = 0;     // 4-digit confirm code
   uint16_t reserved = 0; // COMMAND: low byte opcode, high byte arg
   uint32_t sessionId = 0;
-  uint32_t masterMillis = 0;  // SYNC: master clock
-  uint32_t networks = 0;      // TELEM: sender Wi-Fi count
+  uint32_t masterMillis = 0;  // SYNC/INVITE: master clock; FLEET JOIN: sender run ID
+  uint32_t networks = 0;      // TELEM: Wi-Fi count; FLEET JOIN: worker ACK baseline
   uint32_t bleCount = 0;      // TELEM: sender BLE count
   uint8_t channel = 0;        // TELEM: sender's current channel / tool id
   uint8_t srcMac[6] = {0};    // sender MAC
@@ -118,12 +119,13 @@ constexpr uint8_t kFleetCapBle = 0x08;
 
 // Coordinator's roster broadcast: every node finds its own MAC to learn its
 // index, and derives its role (BLE node vs Wi-Fi slice = its rank among the
-// non-BLE members). One frame carries the whole fleet (~54 B for 6 nodes).
+// non-BLE members). One frame carries the whole fleet (68 B for 6 nodes).
 struct FleetRoster {
   uint32_t magic = kLinkMagic;
-  uint8_t version = kLinkProtoVersion;
+  uint8_t version = kFleetProtoVersion;
   uint8_t type = kLinkMsgFleetRoster;
   uint32_t sessionId = 0;
+  uint32_t driveEpoch = 0;    // increments for every Go and Stop transition
   uint16_t code = 0;         // short join code
   uint8_t memberCount = 0;
   uint8_t bleNodeIndex = 0xFF;  // member that scans BLE (0xFF = none)
@@ -139,9 +141,12 @@ struct FleetRoster {
 // One WiGLE row shipped worker -> coordinator during a rendezvous window.
 struct FleetWardriveRow {
   uint32_t magic = kLinkMagic;
-  uint8_t version = kLinkProtoVersion;
+  uint8_t version = kFleetProtoVersion;
   uint8_t type = kLinkMsgFleetWardriveRow;
   uint32_t sessionId = 0;
+  uint32_t driveEpoch = 0;
+  uint32_t senderRunId = 0;  // distinguishes a worker reboot in the same drive
+  uint32_t observedUtc = 0;  // worker clock at the sighting, zero if unsynchronized
   uint32_t seq = 0;      // per-sender sequence (coordinator ACKs a high-water)
   uint8_t src[6] = {0};  // sender MAC (so the coordinator can ACK per member)
   uint8_t id[6] = {0};   // BSSID (Wi-Fi) or address (BLE)
@@ -158,9 +163,11 @@ struct FleetWardriveRow {
 // Coordinator -> member: rows up to `seq` were stored, so retransmit only newer.
 struct FleetAck {
   uint32_t magic = kLinkMagic;
-  uint8_t version = kLinkProtoVersion;
+  uint8_t version = kFleetProtoVersion;
   uint8_t type = kLinkMsgFleetAck;
   uint32_t sessionId = 0;
+  uint32_t driveEpoch = 0;
+  uint32_t senderRunId = 0;
   uint8_t targetMac[6] = {0};
   uint32_t seq = 0;
 };
@@ -202,6 +209,7 @@ enum AxdSource : uint8_t {
   kSourceDeauthForensics = 8, // results char carries a Deauth Forensics telemetry row
   kSourceWardriveStatus = 10, // $WDSTAT dashboard; separate from CSV row stream
   kSourceFiles = 9,           // results char carries SD file manager telemetry/data
+  kSourceApDoppelganger = 11, // results char carries $DOPPEL telemetry
 };
 
 // Compact text telemetry shares the 250-byte ESP-NOW budget. The source column
@@ -382,5 +390,6 @@ enum AxdCommand : uint8_t {
   // startSeq=0 starts a new snapshot; >0 resumes the matching snapshot.
   // COMMAND reuses masterMillis/networks/bleCount for these three fields.
   kAxdCmdFileGetVerified = 70,
+  kAxdCmdApDoppelganger = 71, // focused passive beacon-clock AP identity watch
   kAxdCmdStopHome = 255,
 };

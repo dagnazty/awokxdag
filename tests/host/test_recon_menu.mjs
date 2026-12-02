@@ -37,7 +37,7 @@ function harness(){
     kReconCategoryCount:cats.length,kReconItemCount:items.length,
     kMenuPerPage:num('kMenuPerPage'),kMenuFirstY:num('kMenuFirstY'),
     kMenuRowPitch:num('kMenuRowPitch'),kMenuRowHeight:num('kMenuRowHeight'),
-    kFooterTop:278,kScreenWidth:240,kBackground:0,kMuted:1,kAccent:2,
+    kFooterTop:278,kFooterTopDesign:278,kScreenWidth:240,kDesignWidth:240,kBackground:0,kMuted:1,kAccent:2,
     display:{fillScreen(){cards.length=buttons.length=0;header=[];}},
     drawHeader:(...a)=>{header=a;},drawReconCard:(...a)=>cards.push(a),
     drawSmallButton:(...a)=>buttons.push(a),
@@ -78,18 +78,35 @@ test('picker taps enter a group or open Network Tools; group resets the page',()
   const n=harness();n.c.reconPage=1;n.c.drawReconMenu();n.tap(120,rowY(0));
   assert.deepEqual(n.calls.at(-1),['network']);         // Network Tools on page 2
 });
-test('Wi-Fi and Field Tools paginate (6 tools -> 2 pages) and launch the right index',()=>{
-  for(const g of [0,3]){
+test('Wi-Fi and Field Tools paginate and launch the right index',()=>{
+  for(const [g,count,lastPageCount] of [[0,7,3],[3,6,2]]){
     const t=harness();t.c.reconCategory=g;t.c.reconPage=0;t.c.drawReconMenu();
-    assert.equal(t.c.reconVisibleItemCount(),6);assert.equal(t.c.reconPageCount(),2);
+    assert.equal(t.c.reconVisibleItemCount(),count);assert.equal(t.c.reconPageCount(),2);
     t.tap(120,rowY(1));                                 // second card
     const idx=items.findIndex((it,i)=>it.category===g && i>=0 &&
       items.filter((e,j)=>e.category===g&&j<=i).length===2);
     assert.deepEqual(t.calls.at(-1),['launch',idx]);
     t.c.reconPage=0;t.c.drawReconMenu();t.tap(200,298); // Next
     assert.equal(t.c.reconPage,1);
-    assert.equal(t.cards.length,2);                     // page 2 has the 2 remaining tools
+    assert.equal(t.cards.length,lastPageCount);
+    if(g===0) assert.deepEqual(t.titles(),['Security Audit','Wi-Fi 6 Intel','AP Doppelganger']);
   }
+});
+test('AP Doppelganger card launches only with a selected BSSID and channel',()=>{
+  function tapCard(bssid,channel){
+    const t=harness();t.c.reconCategory=0;t.c.reconPage=1;
+    t.c.selectedWifi={bssid:{length:()=>bssid.length},channel};
+    t.c.startApDoppelganger=()=>t.calls.push(['doppel']);
+    t.c.startWifiScanContinuous=()=>t.calls.push(['scan']);
+    vm.runInContext(adapt(fn(main,'launchReconItem')),t.c);
+    t.c.drawReconMenu();
+    assert.equal(t.titles()[2],'AP Doppelganger');
+    t.tap(120,rowY(2));
+    return t.calls.at(-1);
+  }
+  assert.deepEqual(tapCard('',36),['scan']);
+  assert.deepEqual(tapCard('AA:BB:CC:DD:EE:FF',0),['scan']);
+  assert.deepEqual(tapCard('AA:BB:CC:DD:EE:FF',36),['doppel']);
 });
 test('Saved card shows its live count as the title',()=>{
   const t=harness();t.c.reconCategory=0;t.c.reconPage=0;t.c.drawReconMenu();

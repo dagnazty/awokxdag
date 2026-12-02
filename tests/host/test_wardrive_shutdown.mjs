@@ -36,6 +36,7 @@ function shutdownHarness({ headless = false, phase = 'wifi', initialized = true,
     },
     wardriveNetworks: 10,
     wardriveBleCount: 3,
+    wardriveBleRawHits: { load() { return 42; } },
     RadioPhase: { kWifi: 'wifi', kBle: 'ble' },
     NimBLEDevice: {
       isInitialized() { return initialized; },
@@ -50,7 +51,10 @@ function shutdownHarness({ headless = false, phase = 'wifi', initialized = true,
     },
     Serial: {
       println(message) { events.push(`log:${message}`); },
-      printf() { events.push('stopped'); },
+      printf(_format, ...values) {
+        events.push('stopped');
+        events.push(`raw:${values.at(-1)}`);
+      },
     },
     delay() {},
     logMemory(stage) { events.push(`memory:${stage}`); },
@@ -72,8 +76,11 @@ function shutdownHarness({ headless = false, phase = 'wifi', initialized = true,
     let body = functionBody(source, name);
     body = body.replace(/#ifdef AWOK_HEADLESS\n([\s\S]*?)#else\n([\s\S]*?)#endif/g,
       (_, bridge, screen) => headless ? bridge : screen);
+    body = body.replace(/#ifdef AWOK_GATT_AUDIT\n[\s\S]*?#endif\n/g, '');
     body = body.replace(/NimBLEScan\* scan =/g, 'const scan =')
       .replace(/static_cast<unsigned long>\((\w+)\)/g, '$1')
+      .replace(/static_cast<unsigned long>\(wardriveBleRawHits\.load\(std::memory_order_relaxed\)\)/g,
+        'wardriveBleRawHits.load()')
       .replace(/NimBLEDevice::/g, 'NimBLEDevice.')
       .replace(/scan->/g, 'scan.')
       .replace(/RadioPhase::/g, 'RadioPhase.');
@@ -89,6 +96,7 @@ for (const phase of ['wifi', 'ble']) {
     assert.equal(context.wardriveActive, false);
     assert.equal(context.wardriveSched.active, false);
     assert.ok(events.indexOf('csv.close') < events.indexOf('ble.deinit'));
+    assert.ok(events.includes('raw:42'), 'Stop reports received BLE callbacks even without logged rows');
     for (const event of ['csv.close', 'scan.stop', 'scan.clear', 'ble.deinit', 'wifi.ensure']) {
       assert.equal(events.filter(value => value === event).length, 1, event);
     }

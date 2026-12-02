@@ -1,7 +1,8 @@
-# LILYGO T-Dongle-C5 bridge for Cardputer v1.1
+# LILYGO T-Dongle-C5 bridge for Cardputer
 
 This experimental profile runs the existing AxD BLE-to-ESP-NOW bridge on a
-LILYGO T-Dongle-C5. The Cardputer v1.1 runs `cardputer-v11` as the screen chip.
+LILYGO T-Dongle-C5. Cardputer v1.1 runs `cardputer-v11` as the screen chip;
+Cardputer ADV uses its separate `cardputer-adv` profile.
 The phone connects to the dongle's `AxD-Bridge` BLE service; the control page's
 **This bridge** target runs tools on the dongle, while **Screen chip** relays
 commands to the Cardputer over ESP-NOW. This relay does not use the separate
@@ -40,7 +41,8 @@ replug if it remains in download mode.
 
 ## Use with the Cardputer
 
-1. Flash `cardputer-v11` on the Cardputer and this bridge profile on the dongle.
+1. Flash `cardputer-v11` on a v1.1 or `cardputer-adv` on an ADV, and this bridge
+   profile on the dongle.
 2. Power both units. The dongle should advertise **AxD-Bridge** over BLE.
 3. Open the [AxD control page](https://dagnazty.github.io/awokxdag/control.html)
    in a Web Bluetooth browser and connect to **AxD-Bridge**.
@@ -81,6 +83,7 @@ reported `[sd] card ready at /awokxdag`, then successfully wrote the firmware
 audit and saved-network CSV. A GATT client sent a harmless **Status** command
 targeted to the screen chip; the BLE write was accepted and the bridge reported
 its own status, but no Cardputer status came back in that trial. The ESP-NOW
-relay still needs an end-to-end check with both boards powered.
+relay still needs an end-to-end check with both boards powered. Cardputer ADV
+bridge operation also remains unverified on physical hardware.
 
 [lilygo]: https://wiki.lilygo.cc/products/t-dongle-series/t-dongle-c5/

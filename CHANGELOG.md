@@ -5,6 +5,63 @@ All notable changes to AxD are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.7.9] - Pending release
+
+### Added
+
+- Add an experimental M5Stack Cardputer ADV profile with its own 8 MB ESP32-S3
+  image, TCA8418 keyboard path, full-width screen, microSD and optional Grove
+  GPS wiring. It participates in build, flash, PR compile, and release board
+  lists separately from Cardputer v1.1. Physical ADV checks confirmed boot,
+  microSD, passive Wi-Fi/BLE scans, and two Solo Wardrive runs with BLE reception;
+  display controls, optional GPS, and the phone bridge still need validation.
+- Add AP Doppelgänger, a focused passive monitor for a selected Wi-Fi AP on one
+  ESP32-C5. It compares beacon clock timelines for the same BSSID and channel,
+  reports possible concurrent transmitters with `$DOPPEL` serial alerts and
+  `/awokxdag/ap_doppelganger.csv` evidence, and can be started on-device or from
+  the phone control page with opcode 71. A single clock reset does not alert;
+  a clone that copies the AP's clock can evade the detector.
+- Add Pancake C5 to the USB flash helper. Build, flash, and release now use one
+  board registry; pull requests compile every supported firmware profile.
+- Add an embedded build ID and a serial `i` health report showing the board,
+  firmware version, build ID, reset reason, memory, SD state, and GPS state.
+  Packaged images include the checkout commit, source hash, and image checksums.
+
+### Changed
+
+- Keep the Solo Wardrive dashboard open after Stop, with the last run's counts
+  and a Start action. Starting again begins a new session and opens a new CSV
+  when SD is available; Home remains a separate exit. Split Wardrive also keeps
+  its stopped dashboard available.
+  The Stop serial summary distinguishes raw BLE advertisements from rows saved
+  with a valid GPS fix.
+- Record WiGLE wardrive rows only with a recent, accurate GPS fix and sane UTC
+  clock. WiGLE `FirstSeen` uses UTC while device screens keep local time. Track
+  Wi-Fi and BLE sightings separately even when they share an address. This
+  reliability work was informed by [Quartermaster](https://github.com/valleytechsolutions/Quartermaster)
+  by Valley Tech Solutions; AxD's implementation is independent.
+- Upgrade Fleet Wardrive frames to protocol v3. Workers retain the original UTC
+  observation time through retries; drive generations and worker run IDs keep
+  delayed packets and rebooted workers from mixing sessions. All Fleet peers
+  must use v3 firmware; ordinary Link and bridge frames remain v2.
+
+### Fixed
+
+- Let classic ESP32 and ESP32-S3 profiles attempt Wi-Fi and BLE scan windows in
+  combined views, including Solo Wardrive, Cameras, and Advanced Watch. Admit
+  BLE when the radios initialize with enough internal memory; otherwise show
+  the Wi-Fi-only fallback. BLE-only scans remain available independently.
+- Restore timely BLE windows in Solo Wardrive after each completed Wi-Fi sweep,
+  stop an unfinished hardware Wi-Fi scan before the BLE handoff, and report and
+  retry failed BLE scan starts. Allocate AP Doppelgänger capture buffers only
+  while that monitor runs so they do not consume wardrive radio memory.
+- Verify a packaged image against the current commit, firmware source, and
+  checksum before USB flashing. Missing, stale, or corrupt images are rebuilt.
+- Count and deduplicate a wardrive sighting only after its row is accepted.
+  Fleet coordinators acknowledge consecutive rows only after SD flush; failed
+  writes remain unacknowledged, and full worker queues report skipped new
+  sightings instead of discarding pending rows.
+
 ## [1.7.8] - 2026-10-01
 
 ### Fixed
@@ -1188,7 +1245,8 @@ All notable changes to AxD are documented here. This project follows
 - Touchscreen UI, SD capture manager, status screens, serial controls, build
   workflow, and recovery documentation.
 
-[Unreleased]: https://github.com/dagnazty/awokxdag/compare/v1.7.8...HEAD
+[Unreleased]: https://github.com/dagnazty/awokxdag/compare/v1.7.9...HEAD
+[1.7.9]: https://github.com/dagnazty/awokxdag/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/dagnazty/awokxdag/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/dagnazty/awokxdag/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/dagnazty/awokxdag/compare/v1.7.5...v1.7.6

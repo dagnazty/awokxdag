@@ -7,7 +7,7 @@
 
 int main() {
   static_assert(sizeof(LinkPacket) == 36, "Fleet heartbeat must keep its wire size");
-  static_assert(sizeof(FleetWardriveRow) == 76, "Fleet rows must keep their wire size");
+  static_assert(sizeof(FleetWardriveRow) == 88, "Protocol v3 fleet rows must keep their wire size");
   const FleetLocation none;
   const FleetLocation coordinator = fleetLocation(42.1f, -83.2f, 201);
   const FleetLocation observed = fleetLocation(42.3f, -83.4f, 203);

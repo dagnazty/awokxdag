@@ -3,14 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {format} from 'node:util';
 import vm from 'node:vm';
 const source=readFileSync(new URL('../../AWOKxDAG/settings.ino',import.meta.url),'utf8');
-function fn(name) {
-  const start=source.search(new RegExp('(?:void|bool|int) '+name+'\\('));
+const status=readFileSync(new URL('../../AWOKxDAG/status.ino',import.meta.url),'utf8');
+function fn(name, sketch=source) {
+  const start=sketch.search(new RegExp('(?:void|bool|int) '+name+'\\('));
   assert.notEqual(start,-1,name);
-  let end=source.indexOf('{',start)+1,depth=1;
-  while(depth){if(source[end]==='{')depth++;if(source[end]==='}')depth--;end++;}
-  return source.slice(start,end);
+  let end=sketch.indexOf('{',start)+1,depth=1;
+  while(depth){if(sketch[end]==='{')depth++;if(sketch[end]==='}')depth--;end++;}
+  return sketch.slice(start,end);
 }
 function harness() {
   const actions=[];let persisted=null;
@@ -39,7 +41,7 @@ function harness() {
   const names=['settingsHit','settingFlag','setSettingFlag','gpsBaudIsKnown','settingsChoiceCount',
     'settingsCurrentChoice','beginSettingsEdit','applySettingsChoice','saveDeviceSettings','loadDeviceSettings',
     'resetDeviceSettings','openSettings','handleSettingsTouch'];
-  let adapted=names.map(fn).join('\n')
+  let adapted=names.map(name=>fn(name)).join('\n')
     // Drop the classic-Mini-only branches, keeping the default (#else) path.
     .replace(/#ifdef AWOK_CLASSIC_MINI_WIRING[\s\S]*?#else\n/g,'')
     .replace(/#ifdef AWOK_CLASSIC_MINI_WIRING[\s\S]*?#endif\n/g,'')
@@ -142,4 +144,60 @@ test('live GPS summary refresh never interrupts editing; screen-test return pres
   t.c.finishScreenTest=()=>t.actions.push(['finishScreenTest']);t.c.settingsGroup=4;t.c.settingsEdit=-1;
   vm.runInContext(stop,t.c);t.c.stopScreenTest();
   assert.deepEqual(t.actions.map(a=>a[0]),['finishScreenTest','drawSettings']);assert.equal(t.c.settingsGroup,4);
+});
+
+test('USB health shortcuts work with serial line endings before the busy-tool gates',()=>{
+  const input=readFileSync(new URL('../../AWOKxDAG/input.ino',import.meta.url),'utf8');
+  const handler=fn('handleSerial',input);
+  const normalHandling=handler.indexOf('if (networkToolsOpen())');
+  assert.notEqual(normalHandling,-1);
+  // Run the real shortcut, using a sentinel for the rest of serial dispatch.
+  const prelude=handler.slice(0,normalHandling).replace('void handleSerial','function handleSerial');
+  const shortcut=fn('handleDeviceHealthSerial',status)
+    .replace('bool handleDeviceHealthSerial','function handleDeviceHealthSerial')
+    .replace(/\bint (\w+) =/g,'let $1 =');
+  const cases=[['ix',['health'],'x'],['Ix',['health'],'x'],['gx',['normal'],'gx'],
+    ['i\r\nI\r\nx',['health','health'],'\r\nx']];
+  for(const [queued,expected,remaining] of cases){
+    const bytes=[...queued];
+    const calls=[];
+    const context=vm.createContext({
+      Serial:{available:()=>bytes.length,peek:()=>bytes[0]??-1,read:()=>bytes.shift()},
+      scanInProgress:true,
+      noteActivity:()=>calls.push('activity'),
+      printDeviceHealth:()=>calls.push('health'),
+      networkToolsOpen:()=>calls.push('normal'),
+    });
+    vm.runInContext(shortcut+'\n'+prelude+'networkToolsOpen();}',context);
+    for(let i=0;i<expected.length;i++) context.handleSerial();
+    assert.deepEqual(calls,expected);
+    assert.equal(bytes.join(''),remaining);
+  }
+});
+
+test('USB health report uses only device status with or without SD and GPS',()=>{
+  const report=fn('printDeviceHealth',status)
+    .replace('void printDeviceHealth','function printDeviceHealth')
+    .replace(/const (?:esp_reset_reason_t|uint32_t) |constexpr bool /g,'const ')
+    .replace(/static_cast<(?:unsigned long|unsigned|int)>/g,'Number')
+    .replaceAll('AwokPins::','AwokPins.');
+  for(const [supported,sdState,gpsState] of [[true,'mounted','FIX ACQUIRED'],[false,'not mounted','UNSUPPORTED']]){
+    const lines=[];
+    const context=vm.createContext({
+      AwokPins:{kBoardLabel:'Test board',kChipLabel:'ESP32-C5',kGpsRx:supported?5:-1,kGpsTx:supported?4:-1},
+      kVersion:'9.8.7',kBuildId:'abc123-source456',millis:()=>1234,esp_reset_reason:()=>9,resetReasonLabel:()=> 'brownout',
+      MALLOC_CAP_INTERNAL:1,MALLOC_CAP_8BIT:2,heap_caps_get_minimum_free_size:caps=>{
+        assert.equal(caps,3);return 2048;
+      },
+      sdReady:supported,gpsReceptionLabel:()=>{assert.equal(supported,true);return 'FIX ACQUIRED';},
+      Serial:{printf:(template,...values)=>lines.push(format(template.replace(/%l?u/g,'%d'),...values))},
+      logMemory:stage=>lines.push(stage),
+    });
+    vm.runInContext(report+'\nprintDeviceHealth();',context);
+    assert.deepEqual(lines,[
+      '[health] board=Test board chip=ESP32-C5 firmware=9.8.7 build=abc123-source456 uptime_ms=1234 reset=brownout (9)\n',
+      `[health] internal_min_free=2048 sd=${sdState} gps=${gpsState}\n`,
+      'USB health',
+    ]);
+  }
 });

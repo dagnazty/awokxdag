@@ -1,6 +1,7 @@
 /device-backups/
 /build/
 .DS_Store
+__pycache__/
 website/node_modules/
 website/dist/
 tests/host/test_network_parse
