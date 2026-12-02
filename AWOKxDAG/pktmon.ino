@@ -30,7 +30,7 @@ static uint32_t lastPktSliceTotal = 0;
 static uint32_t pktGraphBaseTotal = 0;
 volatile int8_t pktSlicePeakRssi = -127;
 constexpr int kPktGraphRows = 160;
-constexpr int kPktGraphCenter = 120;
+constexpr int kPktGraphCenter = kScreenWidth / 2;
 constexpr uint32_t kPktGraphRowMs = 80;
 constexpr uint32_t kPktGraphRedrawMs = 100;
 constexpr float kPktRateGain = 8.0f;
@@ -40,14 +40,16 @@ constexpr int kPktBins = 64;
 constexpr uint32_t kPktSubBinUs = (kPktGraphRowMs * 1000UL) / kPktFftN;
 static volatile uint16_t pktSubBin[kPktFftN] = {0};
 static volatile uint32_t pktRowStartUs = 0;
-static uint8_t pktRowSpec[kPktGraphRows][kPktBins] = {{0}};
 static int pktRowHead = -1;
-static float pktFftRe[kPktFftN];
-static float pktFftIm[kPktFftN];
-static float pktHamming[kPktFftN];
-static uint8_t pktXtoBin[kScreenWidth];
-static uint16_t pktPalette[101];
-static bool pktLutReady = false;
+struct PktGraphBuffers {
+  uint8_t rowSpec[kPktGraphRows][kPktBins];
+  float fftRe[kPktFftN];
+  float fftIm[kPktFftN];
+  float hamming[kPktFftN];
+  uint8_t xToBin[kScreenWidth];
+  uint16_t palette[101];
+};
+static PktGraphBuffers* pktGraphBuf = nullptr;
 
 // Runs in the Wi-Fi task: tally by frame type and enqueue a copy for the loop.
 void pktmonCallback(void* buf, wifi_promiscuous_pkt_type_t type) {
@@ -118,6 +120,9 @@ void writePktmonFrame(const CaptureFrame& frame) {
 }
 
 static void pktBuildLut() {
+  uint16_t* pktPalette = pktGraphBuf->palette;
+  float* pktHamming = pktGraphBuf->hamming;
+  uint8_t* pktXtoBin = pktGraphBuf->xToBin;
   for (int lv = 0; lv <= 100; ++lv) {
     int i = lv * 127 / 100;
     int r, g, b;
@@ -136,10 +141,25 @@ static void pktBuildLut() {
     if (bin >= kPktBins) bin = kPktBins - 1;
     pktXtoBin[x] = (uint8_t)bin;
   }
-  pktLutReady = true;
+}
+
+static bool pktGraphAlloc() {
+  if (pktGraphBuf) return true;
+  pktGraphBuf = static_cast<PktGraphBuffers*>(calloc(1, sizeof(PktGraphBuffers)));
+  if (!pktGraphBuf) return false;
+  pktBuildLut();
+  return true;
+}
+
+static void pktGraphFree() {
+  pktmonGraph = false;
+  free(pktGraphBuf);
+  pktGraphBuf = nullptr;
 }
 
 static void pktFft() {
+  float* pktFftRe = pktGraphBuf->fftRe;
+  float* pktFftIm = pktGraphBuf->fftIm;
   const int n = kPktFftN;
   int j = 0;
   for (int i = 1; i < n; ++i) {
@@ -177,11 +197,14 @@ static void pktResetGraph() {
   pktSlicePeakRssi = -127;
   pktDispRssi = -127;
   for (int i = 0; i < kPktFftN; ++i) pktSubBin[i] = 0;
-  for (int r = 0; r < kPktGraphRows; ++r)
-    for (int b = 0; b < kPktBins; ++b) pktRowSpec[r][b] = 0;
+  if (pktGraphBuf) memset(pktGraphBuf->rowSpec, 0, sizeof(pktGraphBuf->rowSpec));
 }
 
 static void pktPushRow() {
+  if (!pktGraphBuf) return;
+  float* pktFftRe = pktGraphBuf->fftRe;
+  float* pktFftIm = pktGraphBuf->fftIm;
+  const float* pktHamming = pktGraphBuf->hamming;
   float cum = 0.0f;
   for (int i = 0; i < kPktFftN; ++i) {
     cum += (float)pktSubBin[i];
@@ -213,7 +236,7 @@ static void pktPushRow() {
     int lvl = (int)(bright * shape + 0.5f);
     if (lvl < 0) lvl = 0;
     if (lvl > 100) lvl = 100;
-    pktRowSpec[pktRowHead][bin] = (uint8_t)lvl;
+    pktGraphBuf->rowSpec[pktRowHead][bin] = (uint8_t)lvl;
   }
   if (pktSlicePeakRssi > -127) pktDispRssi = pktSlicePeakRssi;
   pktSlicePeakRssi = -127;
@@ -221,22 +244,25 @@ static void pktPushRow() {
 
 void drawPacketMonGraph() {
   currentView = View::kPacketMon;
-  if (!pktLutReady) pktBuildLut();
+  if (!pktGraphBuf) return;
+  const uint16_t* pktPalette = pktGraphBuf->palette;
+  const uint8_t* pktXtoBin = pktGraphBuf->xToBin;
   display.fillScreen(kBackground);
   const uint8_t gch = kDeauthHopChannels[pktGraphChIdx];
   drawHeader("PACKET MONITOR", "live graph");
   display.setTextSize(1);
   display.setTextColor(ILI9341_WHITE, kBackground);
-  display.setCursor(6, 44);
+  display.setCursor(scaleX(6), scaleY(44));
   display.printf("Ch:%d %sG   Pkt:%lu   Pk:%ddBm",
                  gch, bandLabel(gch),
                  static_cast<unsigned long>(pktTotal - pktGraphBaseTotal),
                  pktDispRssi > -127 ? pktDispRssi : 0);
 
-  const int traceTop = 56, traceBot = 118, wfTop = 126, wfBot = kFooterTop;
+  const int traceTop = scaleY(56), traceBot = scaleY(118), wfTop = scaleY(126);
+  const int wfBot = kFooterTop;
   display.fillRect(0, traceTop, kScreenWidth, traceBot - traceTop, pktPalette[0]);
   if (pktRowHead >= 0) {
-    const uint8_t* cur = pktRowSpec[pktRowHead];
+    const uint8_t* cur = pktGraphBuf->rowSpec[pktRowHead];
     for (int x = 0; x < kScreenWidth; ++x) {
       const int v = cur[pktXtoBin[x]];
       const int h = v * (traceBot - traceTop) / 100;
@@ -246,34 +272,39 @@ void drawPacketMonGraph() {
   display.drawFastHLine(0, traceBot + 2, kScreenWidth, kMuted);
 
   if (pktRowHead >= 0) {
-    const int rows = wfBot - wfTop;
+    const int rows = min(wfBot - wfTop, kPktGraphRows);
     for (int row = 0; row < rows; ++row) {
       const int y = wfTop + row;
       const uint8_t* spec =
-          pktRowSpec[((pktRowHead - row) % kPktGraphRows + kPktGraphRows) % kPktGraphRows];
+          pktGraphBuf->rowSpec[((pktRowHead - row) % kPktGraphRows + kPktGraphRows) % kPktGraphRows];
       for (int x = 0; x < kScreenWidth; ++x) {
         display.drawPixel(x, y, pktPalette[spec[pktXtoBin[x]]]);
       }
     }
   }
-  drawFourButtonFooter("Home", "Ch-", "Ch+", "Stats");
+  drawFourButtonFooter("Back", "Ch-", "Ch+", "Stats");
 }
 
 bool pktmonGraphActive() { return pktmonGraph; }
 
 void pktmonToggleGraph() {
-  pktmonGraph = !pktmonGraph;
   if (pktmonGraph) {
-    pktGraphChIdx = pktmonHopIndex;
-    esp_wifi_set_channel(kDeauthHopChannels[pktGraphChIdx], WIFI_SECOND_CHAN_NONE);
-    pktResetGraph();
-    lastPktmonDrawMs = 0;
-    drawPacketMonGraph();
-  } else {
+    pktGraphFree();
     lastPktmonHopMs = millis();
     lastPktmonDrawMs = 0;
     drawPacketMon();
+    return;
   }
+  if (!pktGraphAlloc()) {
+    Serial.println("[pktmon] graph: not enough memory");
+    return;
+  }
+  pktmonGraph = true;
+  pktGraphChIdx = pktmonHopIndex;
+  esp_wifi_set_channel(kDeauthHopChannels[pktGraphChIdx], WIFI_SECOND_CHAN_NONE);
+  pktResetGraph();
+  lastPktmonDrawMs = 0;
+  drawPacketMonGraph();
 }
 
 void pktmonGraphStep(int dir) {
@@ -326,7 +357,11 @@ void drawPacketMon() {
   display.print("Hops 2.4/5 GHz; drops payload if the");
   display.setCursor(scaleX(6), scaleY(228));
   display.print("SD write cannot keep up (counts stay).");
-  drawFooter("Home", "Graph");
+#ifdef AWOK_MINI_DISPLAY
+  drawFooter("Back", "Home");
+#else
+  drawFooter("Back", "Graph");
+#endif
 }
 
 void startPacketMon() {
@@ -341,7 +376,7 @@ void startPacketMon() {
   lastPktmonHopMs = millis();
   lastPktmonDrawMs = 0;
   pktmonStartMs = millis();
-  pktmonGraph = false;
+  pktGraphFree();
   pktSlicePeakRssi = -127;
   pktResetGraph();
   signalMonitorActive = false;
@@ -365,6 +400,7 @@ void startPacketMon() {
 void stopPacketMon() {
   pktmonActive = false;
   esp_wifi_set_promiscuous(false);
+  pktGraphFree();
   if (pktmonFileOpen) {
     pktmonFile.flush();
     pktmonFile.close();

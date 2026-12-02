@@ -339,7 +339,12 @@ void dispatchTouch(int x, int y) {
         pktmonToggleGraph();
       }
     } else if (x >= kDesignWidth / 2) {
+#ifdef AWOK_MINI_DISPLAY
+      stopPacketMon();
+      drawHome();
+#else
       pktmonToggleGraph();
+#endif
     } else {
       stopPacketMon();
       drawReconMenu();
