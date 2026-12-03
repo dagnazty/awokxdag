@@ -5,7 +5,7 @@ All notable changes to AxD are documented here. This project follows
 
 ## [Unreleased]
 
-## [1.7.9] - Pending release
+## [1.7.9] - 2026-12-01
 
 ### Added
 
