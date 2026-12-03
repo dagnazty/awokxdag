@@ -40,6 +40,9 @@ BOARDS = {
         "Dual C5 Mini", C5_FQBN, "AWOK_DUAL_C5_MINI", "mini",
         ble="gatt-audit", experimental=False, hardware_tested=True,
     ),
+    "marauder-mini-v3": Board(
+        "Marauder Mini v3", C5_FQBN, "AWOK_MARAUDER_MINI_V3", "marauder-mini-v3",
+    ),
     "pancake-c5": Board("Pancake C5", C5_FQBN, "PANCAKE_C5", "pancake"),
     "nm-cyd-c5": Board(
         "NM-CYD-C5", C5_16M_FQBN, "AWOK_NM_CYD_C5", "nm-cyd-c5", ble="gatt-audit",

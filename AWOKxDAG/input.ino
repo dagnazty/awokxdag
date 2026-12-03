@@ -98,6 +98,28 @@ void updateMiniJoystick() {
     }
     return;
   }
+  if (currentView == View::kSpectrogram) {
+    if (static_cast<int32_t>(now - nextMove) < 0) return;
+    if (miniButtonDown(AwokPins::kButtonLeft)) {
+      nextMove = now + 300;
+      noteActivity();
+      stopSpectrogram();
+      drawReconMenu();
+    } else if (miniButtonDown(AwokPins::kButtonUp)) {
+      nextMove = now + 200;
+      noteActivity();
+      spectrogramLockStep(-1);
+    } else if (miniButtonDown(AwokPins::kButtonDown)) {
+      nextMove = now + 200;
+      noteActivity();
+      spectrogramLockStep(1);
+    } else if (miniButtonDown(AwokPins::kButtonRight)) {
+      nextMove = now + 300;
+      noteActivity();
+      spectrogramCycleBand();
+    }
+    return;
+  }
   // Holding center never moves selection into another control.
   if (miniButtonDown(AwokPins::kButtonCenter)) return;
   const int direction = miniButtonDown(AwokPins::kButtonLeft) ? -2 :
